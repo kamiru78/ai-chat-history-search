@@ -77,6 +77,18 @@ function App() {
     }
   }
 
+  async function openResult(result: SearchResult) {
+    setIsBusy(true);
+    try {
+      await invoke("open_conversation_url", { url: result.url });
+      setStatus(`${serviceLabel[result.service]}を開きました`);
+    } catch (error) {
+      setStatus(String(error));
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   return (
     <main className="app-shell">
       <section className="search-panel">
@@ -100,8 +112,15 @@ function App() {
       <section className="results" aria-live="polite">
         {results.map((result) => (
           <article className="result-item" key={result.id}>
-            <div className="result-service">{serviceLabel[result.service]}</div>
-            <h2>{result.title.trim() || "(no title)"}</h2>
+            <div className="result-head">
+              <div>
+                <div className="result-service">{serviceLabel[result.service]}</div>
+                <h2>{result.title.trim() || "(no title)"}</h2>
+              </div>
+              <button type="button" disabled={isBusy} onClick={() => openResult(result)}>
+                開く
+              </button>
+            </div>
             <p>{result.url}</p>
             <footer>
               {formatDate(result.last_seen_at)} / {result.browser} {result.profile} /{" "}

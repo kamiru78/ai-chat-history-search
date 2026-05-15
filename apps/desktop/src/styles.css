@@ -83,6 +83,22 @@ input {
   background: #ffffff;
 }
 
+.result-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+}
+
+.result-head button {
+  min-width: 56px;
+  height: 32px;
+  border: 1px solid #c9ced6;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f2937;
+}
+
 .result-service {
   color: #2458c2;
   font-size: 12px;
