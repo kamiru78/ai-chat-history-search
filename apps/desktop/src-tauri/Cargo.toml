@@ -12,4 +12,4 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 ai-chat-history-core = { path = "../../../crates/ai-chat-history-core" }
 serde.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }

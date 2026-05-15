@@ -2,11 +2,14 @@ use std::env;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
-use crate::model::{ConversationRecord, IndexBucket, IndexStatus, SearchFilters, SearchResult};
+use crate::model::{
+    ConversationRecord, IndexBucket, IndexStatus, RetentionCleanupResult, SearchFilters,
+    SearchResult,
+};
 use crate::service::Service;
 
 #[derive(Debug, Clone)]
@@ -116,6 +119,57 @@ impl ConversationStore {
             profiles: visit_bucket_rows(&self.connection, "profile")?,
             last_seen_at: max_datetime(&self.connection, "conversations", "last_seen_at")?,
             updated_at: max_datetime(&self.connection, "conversations", "updated_at")?,
+        })
+    }
+
+    pub fn optimize_storage(&self) -> Result<()> {
+        self.connection.execute_batch(
+            r#"
+            INSERT INTO conversations_fts(conversations_fts) VALUES('optimize');
+            PRAGMA optimize;
+            VACUUM;
+            "#,
+        )?;
+        Ok(())
+    }
+
+    pub fn prune_older_than_days(&self, days: i64) -> Result<RetentionCleanupResult> {
+        self.prune_before(Utc::now() - Duration::days(days))
+    }
+
+    pub fn prune_before(&self, cutoff: DateTime<Utc>) -> Result<RetentionCleanupResult> {
+        let visits_deleted = self.connection.execute(
+            r#"
+            DELETE FROM conversation_visits
+             WHERE conversation_id IN (
+               SELECT id
+                 FROM conversations
+                WHERE last_seen_at < ?1
+             )
+            "#,
+            params![cutoff],
+        )?;
+        let conversations_deleted = self.connection.execute(
+            r#"
+            DELETE FROM conversations
+             WHERE last_seen_at < ?1
+            "#,
+            params![cutoff],
+        )?;
+        let orphan_visits_deleted = self.connection.execute(
+            r#"
+            DELETE FROM conversation_visits
+             WHERE conversation_id NOT IN (
+               SELECT id
+                 FROM conversations
+             )
+            "#,
+            [],
+        )?;
+
+        Ok(RetentionCleanupResult {
+            conversations_deleted,
+            visits_deleted: visits_deleted + orphan_visits_deleted,
         })
     }
 
@@ -239,18 +293,23 @@ impl ConversationStore {
         }
 
         let mut where_clauses = Vec::with_capacity(terms.len());
-        let mut values = Vec::with_capacity(terms.len() * 5 + 1);
+        let mut values = Vec::with_capacity(terms.len() * 10 + 1);
 
         for term in terms {
-            where_clauses.push(
-                "(c.title LIKE ? OR c.url LIKE ? OR c.service LIKE ? OR c.browser LIKE ? OR c.profile LIKE ?)"
-                    .to_owned(),
-            );
+            let patterns = like_patterns(&term);
+            let mut pattern_clauses = Vec::with_capacity(patterns.len());
 
-            let pattern = format!("%{term}%");
-            for _ in 0..5 {
-                values.push(Value::Text(pattern.clone()));
+            for pattern in patterns {
+                pattern_clauses.push(
+                    "(c.title LIKE ? OR c.url LIKE ? OR c.service LIKE ? OR c.browser LIKE ? OR c.profile LIKE ?)"
+                        .to_owned(),
+                );
+                for _ in 0..5 {
+                    values.push(Value::Text(pattern.clone()));
+                }
             }
+
+            where_clauses.push(format!("({})", pattern_clauses.join(" OR ")));
         }
 
         values.extend(filter_values(filters));
@@ -530,6 +589,38 @@ fn query_terms(query: &str) -> Vec<String> {
         .collect()
 }
 
+fn like_patterns(term: &str) -> Vec<String> {
+    let mut patterns = vec![format!("%{term}%")];
+
+    if should_use_japanese_ordered_pattern(term) {
+        patterns.push(format!(
+            "%{}%",
+            term.chars()
+                .map(|character| character.to_string())
+                .collect::<Vec<_>>()
+                .join("%")
+        ));
+    }
+
+    patterns
+}
+
+fn should_use_japanese_ordered_pattern(term: &str) -> bool {
+    let character_count = term.chars().count();
+
+    (2..=16).contains(&character_count) && term.chars().any(is_japanese_search_character)
+}
+
+fn is_japanese_search_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{3040}'..='\u{309f}'
+            | '\u{30a0}'..='\u{30ff}'
+            | '\u{3400}'..='\u{9fff}'
+            | '\u{ff66}'..='\u{ff9d}'
+    )
+}
+
 fn rows_to_results(
     rows: rusqlite::MappedRows<
         '_,
@@ -584,6 +675,24 @@ mod tests {
         ))?;
 
         let results = store.search("契約", 10)?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "契約書レビューの相談");
+        Ok(())
+    }
+
+    #[test]
+    fn search_finds_japanese_title_when_query_skips_inserted_characters() -> Result<()> {
+        let db = TempDb::new("japanese-ordered-fallback");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation(
+            "chatgpt:contract-review",
+            Service::ChatGpt,
+            "契約書レビューの相談",
+            "https://chatgpt.com/c/contract-review",
+        ))?;
+
+        let results = store.search("契約レビュー", 10)?;
 
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].title, "契約書レビューの相談");
@@ -778,6 +887,62 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].title, "最初のタイトル");
         assert_eq!(results[0].browser, "Arc");
+        Ok(())
+    }
+
+    #[test]
+    fn optimize_storage_keeps_index_searchable() -> Result<()> {
+        let db = TempDb::new("optimize-storage");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation(
+            "chatgpt:optimize",
+            Service::ChatGpt,
+            "最適化後も検索できる会話",
+            "https://chatgpt.com/c/optimize",
+        ))?;
+
+        store.optimize_storage()?;
+        let results = store.search("最適化", 10)?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "chatgpt:optimize");
+        Ok(())
+    }
+
+    #[test]
+    fn prune_before_removes_old_conversations_and_keeps_newer_ones_searchable() -> Result<()> {
+        let db = TempDb::new("retention-prune");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:old",
+            Service::ChatGpt,
+            "古い会話",
+            "https://chatgpt.com/c/old",
+            "Chrome",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap(),
+        ))?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:new",
+            Service::ChatGpt,
+            "新しい会話",
+            "https://chatgpt.com/c/new",
+            "Chrome",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap(),
+        ))?;
+
+        let result = store.prune_before(Utc.with_ymd_and_hms(2026, 4, 15, 0, 0, 0).unwrap())?;
+        let old_results = store.search("古い", 10)?;
+        let new_results = store.search("新しい", 10)?;
+        let status = store.index_status()?;
+
+        assert_eq!(result.conversations_deleted, 1);
+        assert_eq!(result.visits_deleted, 1);
+        assert!(old_results.is_empty());
+        assert_eq!(new_results.len(), 1);
+        assert_eq!(status.conversation_count, 1);
+        assert_eq!(status.visit_count, 1);
         Ok(())
     }
 

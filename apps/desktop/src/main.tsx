@@ -1,4 +1,4 @@
-import React, { FormEvent, useEffect, useState } from "react";
+import React, { FormEvent, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import "./styles.css";
@@ -31,6 +31,18 @@ type DeleteDatabaseResponse = {
   removed_files: string[];
 };
 
+type OptimizeDatabaseResponse = {
+  database_path: string;
+  before_bytes: number;
+  after_bytes: number;
+};
+
+type RetentionCleanupResponse = {
+  database_path: string;
+  conversations_deleted: number;
+  visits_deleted: number;
+};
+
 type IndexBucket = {
   label: string;
   count: number;
@@ -60,8 +72,10 @@ const serviceLabel: Record<Service, string> = {
   claude: "Claude",
   gemini: "Gemini",
 };
+const retentionDaysStorageKey = "ai-chat-history.retentionDays";
 
 function App() {
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [status, setStatus] = useState("検索語を入力してください");
@@ -71,6 +85,9 @@ function App() {
   const [browserOptions, setBrowserOptions] = useState<string[]>([]);
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
   const [errorLog, setErrorLog] = useState<ErrorLogEntry[]>([]);
+  const [retentionDays, setRetentionDays] = useState(
+    () => window.localStorage.getItem(retentionDaysStorageKey) ?? "0",
+  );
 
   useEffect(() => {
     void refreshMetadata();
@@ -81,6 +98,47 @@ function App() {
       void search(query);
     }
   }, [selectedServices, selectedBrowsers]);
+
+  useEffect(() => {
+    window.localStorage.setItem(retentionDaysStorageKey, retentionDays);
+  }, [retentionDays]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const isTyping =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable;
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (event.key === "/" && !isTyping) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (document.activeElement === searchInputRef.current && query.trim()) {
+          setQuery("");
+          setResults([]);
+          setStatus("検索語を入力してください");
+        } else {
+          searchInputRef.current?.focus();
+        }
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [query]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -148,6 +206,49 @@ function App() {
       );
     } catch (error) {
       recordError("DB削除", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function optimizeDatabase() {
+    setIsBusy(true);
+    try {
+      const response = await invoke<OptimizeDatabaseResponse>("optimize_local_database");
+      await refreshMetadata();
+      setStatus(
+        `DBを最適化しました (${formatBytes(response.before_bytes)} -> ${formatBytes(
+          response.after_bytes,
+        )})`,
+      );
+    } catch (error) {
+      recordError("DB最適化", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function applyRetention() {
+    const days = Number(retentionDays);
+    if (!Number.isFinite(days) || days < 1) {
+      setStatus("保持期間は無制限です");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<RetentionCleanupResponse>("apply_retention", { days });
+      await refreshMetadata();
+      if (query.trim()) {
+        await search(query);
+      }
+      setStatus(
+        `${days}日より古いデータを削除しました（会話${formatNumber(
+          response.conversations_deleted,
+        )}件、訪問${formatNumber(response.visits_deleted)}件）`,
+      );
+    } catch (error) {
+      recordError("保持期間適用", error);
     } finally {
       setIsBusy(false);
     }
@@ -222,6 +323,7 @@ function App() {
         <form className="search-row" onSubmit={onSubmit}>
           <input
             autoFocus
+            ref={searchInputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="ChatGPT / Claude / Gemini を横断検索"
@@ -231,9 +333,6 @@ function App() {
           </button>
           <button type="button" disabled={isBusy} onClick={scan}>
             再スキャン
-          </button>
-          <button className="danger-button" type="button" disabled={isBusy} onClick={deleteDatabase}>
-            DB削除
           </button>
         </form>
         <div className="filter-row">
@@ -261,6 +360,31 @@ function App() {
               </button>
             ))}
           </div>
+        </div>
+        <div className="maintenance-row">
+          <button type="button" disabled={isBusy} onClick={optimizeDatabase}>
+            DB最適化
+          </button>
+          <label>
+            保持期間
+            <select
+              value={retentionDays}
+              onChange={(event) => setRetentionDays(event.target.value)}
+              disabled={isBusy}
+            >
+              <option value="0">無制限</option>
+              <option value="30">30日</option>
+              <option value="90">90日</option>
+              <option value="180">180日</option>
+              <option value="365">365日</option>
+            </select>
+          </label>
+          <button type="button" disabled={isBusy} onClick={applyRetention}>
+            適用
+          </button>
+          <button className="danger-button" type="button" disabled={isBusy} onClick={deleteDatabase}>
+            DB削除
+          </button>
         </div>
         <div className="status-row">{isBusy ? "処理中..." : status}</div>
       </section>
@@ -336,13 +460,13 @@ function App() {
             <div className="result-head">
               <div>
                 <div className="result-service">{serviceLabel[result.service]}</div>
-                <h2>{result.title.trim() || "(no title)"}</h2>
+                <h2>{renderHighlightedText(result.title.trim() || "(no title)", query)}</h2>
               </div>
               <button type="button" disabled={isBusy} onClick={() => openResult(result)}>
                 開く
               </button>
             </div>
-            <p>{result.url}</p>
+            <p>{renderHighlightedText(result.url, query)}</p>
             <footer>
               {formatDate(result.last_seen_at)} / {result.browser} {result.profile} /{" "}
               {result.has_body ? "本文あり" : "タイトルのみ"}
@@ -370,6 +494,43 @@ function bucketLabel(label: string) {
   return serviceLabel[label as Service] ?? label;
 }
 
+function renderHighlightedText(text: string, query: string) {
+  const terms = searchHighlightTerms(query);
+  if (terms.length === 0) {
+    return text;
+  }
+
+  const pattern = new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "gi");
+  const lowerTerms = terms.map((term) => term.toLocaleLowerCase());
+
+  return text.split(pattern).map((part, index) => {
+    if (lowerTerms.includes(part.toLocaleLowerCase())) {
+      return (
+        <mark className="search-highlight" key={`${part}-${index}`}>
+          {part}
+        </mark>
+      );
+    }
+
+    return part;
+  });
+}
+
+function searchHighlightTerms(query: string) {
+  return Array.from(
+    new Set(
+      query
+        .split(/\s+/)
+        .map((term) => term.trim())
+        .filter(Boolean),
+    ),
+  ).sort((a, b) => b.length - a.length);
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function toggleValue<T>(values: T[], value: T) {
   if (values.includes(value)) {
     return values.filter((current) => current !== value);
@@ -380,6 +541,14 @@ function toggleValue<T>(values: T[], value: T) {
 
 function formatNumber(value: number) {
   return new Intl.NumberFormat().format(value);
+}
+
+function formatBytes(value: number) {
+  const kibibytes = new Intl.NumberFormat(undefined, {
+    maximumFractionDigits: 1,
+    minimumFractionDigits: 0,
+  }).format(value / 1024);
+  return `${kibibytes} KiB`;
 }
 
 function formatDateOrDash(value: string | null) {

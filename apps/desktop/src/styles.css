@@ -14,7 +14,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -31,7 +32,7 @@ input {
 
 .search-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
 }
 
@@ -59,12 +60,47 @@ input {
   color: #ffffff;
 }
 
-.search-row button.danger-button {
+.search-row button:disabled {
+  opacity: 0.55;
+}
+
+.maintenance-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.maintenance-row button,
+.maintenance-row select {
+  height: 32px;
+  border: 1px solid #c9ced6;
+  border-radius: 6px;
+  padding: 0 12px;
+  background: #ffffff;
+  color: #384150;
+  font-size: 13px;
+}
+
+.maintenance-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.maintenance-row select {
+  min-width: 92px;
+}
+
+.maintenance-row button.danger-button {
   border-color: #c74a2c;
   color: #9f3218;
 }
 
-.search-row button:disabled {
+.maintenance-row button:disabled,
+.maintenance-row select:disabled {
   opacity: 0.55;
 }
 
@@ -302,4 +338,11 @@ input {
 .result-item footer {
   color: #6b7280;
   font-size: 12px;
+}
+
+.search-highlight {
+  border-radius: 3px;
+  padding: 0 2px;
+  background: #fff1a8;
+  color: inherit;
 }

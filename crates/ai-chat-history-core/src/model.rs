@@ -51,3 +51,9 @@ pub struct IndexStatus {
     pub last_seen_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RetentionCleanupResult {
+    pub conversations_deleted: usize,
+    pub visits_deleted: usize,
+}

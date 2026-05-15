@@ -1,6 +1,6 @@
 use ai_chat_history_core::{
     default_database_path, scan_browser_history, ConnectionOptions, ConversationStore, IndexStatus,
-    ScanOptions, SearchFilters, SearchResult, Service,
+    RetentionCleanupResult, ScanOptions, SearchFilters, SearchResult, Service,
 };
 use serde::Serialize;
 use std::{
@@ -8,6 +8,14 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager,
+};
+
+const MENU_SHOW: &str = "show";
+const MENU_QUIT: &str = "quit";
 
 #[derive(Debug, Serialize)]
 struct ScanResponse {
@@ -32,6 +40,20 @@ struct IndexStatusResponse {
 struct DeleteDatabaseResponse {
     database_path: String,
     removed_files: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct OptimizeDatabaseResponse {
+    database_path: String,
+    before_bytes: u64,
+    after_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct RetentionCleanupResponse {
+    database_path: String,
+    #[serde(flatten)]
+    result: RetentionCleanupResult,
 }
 
 #[tauri::command]
@@ -110,6 +132,57 @@ fn delete_local_database() -> Result<DeleteDatabaseResponse, String> {
 }
 
 #[tauri::command]
+fn optimize_local_database() -> Result<OptimizeDatabaseResponse, String> {
+    let database_path = default_database_path();
+    let before_bytes = sqlite_database_size(&database_path)?;
+    let store = ConversationStore::open(&ConnectionOptions {
+        path: database_path.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+
+    store
+        .optimize_storage()
+        .map_err(|error| error.to_string())?;
+    let after_bytes = sqlite_database_size(&database_path)?;
+
+    Ok(OptimizeDatabaseResponse {
+        database_path: database_path.display().to_string(),
+        before_bytes,
+        after_bytes,
+    })
+}
+
+#[tauri::command]
+fn apply_retention(days: i64) -> Result<RetentionCleanupResponse, String> {
+    let days = validate_retention_days(days)?;
+
+    let database_path = default_database_path();
+    let store = ConversationStore::open(&ConnectionOptions {
+        path: database_path.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    let result = store
+        .prune_older_than_days(days)
+        .map_err(|error| error.to_string())?;
+    store
+        .optimize_storage()
+        .map_err(|error| error.to_string())?;
+
+    Ok(RetentionCleanupResponse {
+        database_path: database_path.display().to_string(),
+        result,
+    })
+}
+
+fn validate_retention_days(days: i64) -> Result<i64, String> {
+    if days < 1 {
+        Err("retention days must be greater than zero".to_owned())
+    } else {
+        Ok(days)
+    }
+}
+
+#[tauri::command]
 fn open_conversation_url(url: String) -> Result<(), String> {
     let url = validate_open_url(&url)?;
     open_url_with_default_browser(url)
@@ -163,6 +236,16 @@ fn remove_database_files(database_path: &Path) -> Result<Vec<PathBuf>, String> {
     }
 
     Ok(removed_files)
+}
+
+fn sqlite_database_size(database_path: &Path) -> Result<u64, String> {
+    sqlite_database_paths(database_path)
+        .into_iter()
+        .try_fold(0, |total, path| match fs::metadata(&path) {
+            Ok(metadata) => Ok(total + metadata.len()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(total),
+            Err(error) => Err(format!("failed to stat {}: {error}", path.display())),
+        })
 }
 
 fn sqlite_database_paths(database_path: &Path) -> Vec<PathBuf> {
@@ -219,16 +302,65 @@ fn run_open_command<const N: usize>(program: &str, args: [&str; N]) -> Result<()
 
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            setup_tray(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             search_conversations,
             scan_history,
             list_filter_options,
             get_index_status,
             delete_local_database,
+            optimize_local_database,
+            apply_retention,
             open_conversation_url
         ])
         .run(tauri::generate_context!())
         .expect("failed to run desktop app");
+}
+
+fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
+    let show = MenuItemBuilder::with_id(MENU_SHOW, "表示").build(app)?;
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, "終了").build(app)?;
+    let menu = MenuBuilder::new(app)
+        .item(&show)
+        .separator()
+        .item(&quit)
+        .build()?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("AI Chat History Search")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            MENU_SHOW => show_main_window(app),
+            MENU_QUIT => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray = tray.icon(icon);
+    }
+
+    tray.build(app)?;
+    Ok(())
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +401,13 @@ mod tests {
     }
 
     #[test]
+    fn validate_retention_days_rejects_zero_and_negative_values() {
+        assert_eq!(validate_retention_days(30).unwrap(), 30);
+        assert!(validate_retention_days(0).is_err());
+        assert!(validate_retention_days(-1).is_err());
+    }
+
+    #[test]
     fn sqlite_database_paths_include_wal_and_shm_sidecars() {
         let path = PathBuf::from("/tmp/history.sqlite3");
 
@@ -304,5 +443,28 @@ mod tests {
         assert!(!base.exists());
         assert!(!wal.exists());
         assert!(!shm.exists());
+    }
+
+    #[test]
+    fn sqlite_database_size_sums_existing_database_files() {
+        let base = std::env::temp_dir().join(format!(
+            "ai-chat-history-size-test-{}-{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let wal = sqlite_sidecar_path(&base, "-wal");
+        let shm = sqlite_sidecar_path(&base, "-shm");
+
+        fs::write(&base, b"123").unwrap();
+        fs::write(&wal, b"12345").unwrap();
+
+        assert_eq!(sqlite_database_size(&base).unwrap(), 8);
+
+        let _ = fs::remove_file(&base);
+        let _ = fs::remove_file(&wal);
+        let _ = fs::remove_file(&shm);
     }
 }
