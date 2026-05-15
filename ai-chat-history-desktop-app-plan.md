@@ -721,6 +721,7 @@ Manifest V3 + TypeScript
 - [x] Tauri + TypeScriptの最小デスクトップUIを追加する。
 - [x] Tauri commandからRust coreのscan/searchを呼べるようにする。
 - [x] 検索結果からURLを開くTauri commandとUIボタンを追加する。
+- [x] サービス別・ブラウザ別フィルタをDB検索とUIに追加する。
 - [x] `npm run build` でフロントエンドを検証する。
 - [x] `cargo check -p ai-chat-history-desktop` でTauri command境界を検証する。
 
@@ -776,8 +777,8 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] Tauri commandとしてインデックス再構築APIを公開する。
 - [x] 検索UIを作る。
 - [x] 検索結果からURLを開く処理を作る。
-- [ ] サービス別フィルタを作る。
-- [ ] ブラウザ別フィルタを作る。
+- [x] サービス別フィルタを作る。
+- [x] ブラウザ別フィルタを作る。
 - [x] インデックス再構築ボタンを作る。
 - [ ] インデックス状況画面を作る。
 - [ ] エラーログ表示を作る。

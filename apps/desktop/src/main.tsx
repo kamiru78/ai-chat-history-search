@@ -1,4 +1,4 @@
-import React, { FormEvent, useState } from "react";
+import React, { FormEvent, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import "./styles.css";
@@ -22,6 +22,10 @@ type ScanResponse = {
   database_path: string;
 };
 
+type FilterOptions = {
+  browsers: string[];
+};
+
 const serviceLabel: Record<Service, string> = {
   chatgpt: "ChatGPT",
   claude: "Claude",
@@ -33,6 +37,19 @@ function App() {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [status, setStatus] = useState("検索語を入力してください");
   const [isBusy, setIsBusy] = useState(false);
+  const [selectedServices, setSelectedServices] = useState<Service[]>([]);
+  const [selectedBrowsers, setSelectedBrowsers] = useState<string[]>([]);
+  const [browserOptions, setBrowserOptions] = useState<string[]>([]);
+
+  useEffect(() => {
+    void loadFilterOptions();
+  }, []);
+
+  useEffect(() => {
+    if (query.trim()) {
+      void search(query);
+    }
+  }, [selectedServices, selectedBrowsers]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -52,6 +69,8 @@ function App() {
       const nextResults = await invoke<SearchResult[]>("search_conversations", {
         query: trimmed,
         limit: 30,
+        services: selectedServices,
+        browsers: selectedBrowsers,
       });
       setResults(nextResults);
       setStatus(`${nextResults.length}件`);
@@ -67,6 +86,7 @@ function App() {
     try {
       const response = await invoke<ScanResponse>("scan_history", { limit: 2000 });
       setStatus(`${response.scanned}件をスキャンし、${response.stored}件を保存しました`);
+      await loadFilterOptions();
       if (query.trim()) {
         await search(query);
       }
@@ -74,6 +94,19 @@ function App() {
       setStatus(String(error));
     } finally {
       setIsBusy(false);
+    }
+  }
+
+  async function loadFilterOptions() {
+    try {
+      const options = await invoke<FilterOptions>("list_filter_options");
+      setBrowserOptions(options.browsers);
+      setSelectedBrowsers((current) => {
+        const next = current.filter((browser) => options.browsers.includes(browser));
+        return next.length === current.length ? current : next;
+      });
+    } catch (error) {
+      setStatus(String(error));
     }
   }
 
@@ -87,6 +120,14 @@ function App() {
     } finally {
       setIsBusy(false);
     }
+  }
+
+  function toggleService(service: Service) {
+    setSelectedServices((current) => toggleValue(current, service));
+  }
+
+  function toggleBrowser(browser: string) {
+    setSelectedBrowsers((current) => toggleValue(current, browser));
   }
 
   return (
@@ -106,6 +147,32 @@ function App() {
             再スキャン
           </button>
         </form>
+        <div className="filter-row">
+          <div className="filter-group" aria-label="サービスフィルタ">
+            {(Object.keys(serviceLabel) as Service[]).map((service) => (
+              <button
+                className={selectedServices.includes(service) ? "active" : ""}
+                key={service}
+                type="button"
+                onClick={() => toggleService(service)}
+              >
+                {serviceLabel[service]}
+              </button>
+            ))}
+          </div>
+          <div className="filter-group" aria-label="ブラウザフィルタ">
+            {browserOptions.map((browser) => (
+              <button
+                className={selectedBrowsers.includes(browser) ? "active" : ""}
+                key={browser}
+                type="button"
+                onClick={() => toggleBrowser(browser)}
+              >
+                {browser}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="status-row">{isBusy ? "処理中..." : status}</div>
       </section>
 
@@ -131,6 +198,14 @@ function App() {
       </section>
     </main>
   );
+}
+
+function toggleValue<T>(values: T[], value: T) {
+  if (values.includes(value)) {
+    return values.filter((current) => current !== value);
+  }
+
+  return [...values, value];
 }
 
 function formatDate(value: string) {

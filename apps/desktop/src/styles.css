@@ -63,6 +63,35 @@ input {
   opacity: 0.55;
 }
 
+.filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.filter-group button {
+  height: 30px;
+  border: 1px solid #c9ced6;
+  border-radius: 6px;
+  padding: 0 10px;
+  background: #ffffff;
+  color: #384150;
+  font-size: 13px;
+}
+
+.filter-group button.active {
+  border-color: #2458c2;
+  background: #e8f0ff;
+  color: #17408f;
+}
+
 .status-row {
   min-height: 20px;
   color: #5f6368;

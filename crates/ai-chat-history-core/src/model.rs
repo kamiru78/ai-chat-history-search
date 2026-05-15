@@ -27,3 +27,9 @@ pub struct SearchResult {
     pub last_seen_at: DateTime<Utc>,
     pub has_body: bool,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilters {
+    pub services: Vec<Service>,
+    pub browsers: Vec<String>,
+}

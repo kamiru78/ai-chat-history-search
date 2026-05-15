@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
-use crate::model::{ConversationRecord, SearchResult};
+use crate::model::{ConversationRecord, SearchFilters, SearchResult};
 use crate::service::Service;
 
 #[derive(Debug, Clone)]
@@ -48,10 +48,19 @@ impl ConversationStore {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
-        let mut results = self.search_fts(query, limit)?;
+        self.search_with_filters(query, &SearchFilters::default(), limit)
+    }
+
+    pub fn search_with_filters(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        let mut results = self.search_fts(query, filters, limit)?;
 
         if results.len() < limit {
-            let fallback = self.search_like(query, limit)?;
+            let fallback = self.search_like(query, filters, limit)?;
             for result in fallback {
                 if results.iter().all(|existing| existing.id != result.id) {
                     results.push(result);
@@ -64,6 +73,25 @@ impl ConversationStore {
         }
 
         Ok(results)
+    }
+
+    pub fn list_browsers(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT DISTINCT browser
+              FROM conversations
+             WHERE trim(browser) <> ''
+             ORDER BY browser
+            "#,
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut browsers = Vec::new();
+
+        for row in rows {
+            browsers.push(row?);
+        }
+
+        Ok(browsers)
     }
 
     fn migrate(&self) -> Result<()> {
@@ -143,27 +171,43 @@ impl ConversationStore {
         Ok(())
     }
 
-    fn search_fts(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+    fn search_fts(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
         let Some(fts_query) = to_fts_query(query) else {
             return Ok(Vec::new());
         };
 
-        let mut statement = self.connection.prepare(
+        let filter_sql = filter_where_sql("c", filters);
+        let sql = format!(
             r#"
             SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body
               FROM conversations_fts f
               JOIN conversations c ON c.rowid = f.rowid
-             WHERE conversations_fts MATCH ?1
+             WHERE conversations_fts MATCH ?
+               {filter_sql}
              ORDER BY rank, c.last_seen_at DESC
-             LIMIT ?2
+             LIMIT ?
             "#,
-        )?;
+        );
+        let mut values = filter_values(filters);
+        values.insert(0, Value::Text(fts_query));
+        values.push(Value::Integer(limit as i64));
+        let mut statement = self.connection.prepare(&sql)?;
 
-        let rows = statement.query_map(params![fts_query, limit as i64], search_result_from_row)?;
+        let rows = statement.query_map(params_from_iter(values), search_result_from_row)?;
         rows_to_results(rows)
     }
 
-    fn search_like(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+    fn search_like(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
         let terms = query_terms(query);
         if terms.is_empty() {
             return Ok(Vec::new());
@@ -184,12 +228,15 @@ impl ConversationStore {
             }
         }
 
+        values.extend(filter_values(filters));
         values.push(Value::Integer(limit as i64));
+        let filter_sql = filter_where_sql("", filters);
         let sql = format!(
             r#"
             SELECT id, service, title, url, browser, profile, last_seen_at, has_body
               FROM conversations
              WHERE {}
+               {filter_sql}
              ORDER BY last_seen_at DESC
              LIMIT ?
             "#,
@@ -200,6 +247,55 @@ impl ConversationStore {
         let rows = statement.query_map(params_from_iter(values), search_result_from_row)?;
         rows_to_results(rows)
     }
+}
+
+fn filter_where_sql(alias: &str, filters: &SearchFilters) -> String {
+    let prefix = if alias.is_empty() {
+        String::new()
+    } else {
+        format!("{alias}.")
+    };
+    let mut clauses = Vec::new();
+
+    if !filters.services.is_empty() {
+        clauses.push(format!(
+            "{}service IN ({})",
+            prefix,
+            placeholders(filters.services.len())
+        ));
+    }
+
+    if !filters.browsers.is_empty() {
+        clauses.push(format!(
+            "{}browser IN ({})",
+            prefix,
+            placeholders(filters.browsers.len())
+        ));
+    }
+
+    if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("AND {}", clauses.join(" AND "))
+    }
+}
+
+fn filter_values(filters: &SearchFilters) -> Vec<Value> {
+    let mut values = Vec::with_capacity(filters.services.len() + filters.browsers.len());
+
+    for service in &filters.services {
+        values.push(Value::Text(service.as_str().to_owned()));
+    }
+
+    for browser in &filters.browsers {
+        values.push(Value::Text(browser.clone()));
+    }
+
+    values
+}
+
+fn placeholders(count: usize) -> String {
+    (0..count).map(|_| "?").collect::<Vec<_>>().join(", ")
 }
 
 fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) -> Result<()> {
@@ -400,11 +496,84 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn search_filters_by_service_and_browser_before_limit() -> Result<()> {
+        let db = TempDb::new("service-browser-filter");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation_with_browser(
+            "chatgpt:design",
+            Service::ChatGpt,
+            "設計レビュー",
+            "https://chatgpt.com/c/design",
+            "Chrome",
+        ))?;
+        store.upsert_conversation(&conversation_with_browser(
+            "claude:design",
+            Service::Claude,
+            "設計レビュー",
+            "https://claude.ai/chat/design",
+            "Arc",
+        ))?;
+
+        let results = store.search_with_filters(
+            "設計",
+            &SearchFilters {
+                services: vec![Service::Claude],
+                browsers: vec!["Arc".to_owned()],
+            },
+            1,
+        )?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "claude:design");
+        Ok(())
+    }
+
+    #[test]
+    fn list_browsers_returns_distinct_sorted_names() -> Result<()> {
+        let db = TempDb::new("browser-list");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation_with_browser(
+            "chatgpt:arc",
+            Service::ChatGpt,
+            "Arcの会話",
+            "https://chatgpt.com/c/arc",
+            "Arc",
+        ))?;
+        store.upsert_conversation(&conversation_with_browser(
+            "chatgpt:chrome",
+            Service::ChatGpt,
+            "Chromeの会話",
+            "https://chatgpt.com/c/chrome",
+            "Chrome",
+        ))?;
+        store.upsert_conversation(&conversation_with_browser(
+            "claude:arc",
+            Service::Claude,
+            "Arcの別会話",
+            "https://claude.ai/chat/arc",
+            "Arc",
+        ))?;
+
+        assert_eq!(store.list_browsers()?, vec!["Arc", "Chrome"]);
+        Ok(())
+    }
+
     fn conversation(
         id: &str,
         service: Service,
         title: &str,
         canonical_url: &str,
+    ) -> ConversationRecord {
+        conversation_with_browser(id, service, title, canonical_url, "TestBrowser")
+    }
+
+    fn conversation_with_browser(
+        id: &str,
+        service: Service,
+        title: &str,
+        canonical_url: &str,
+        browser: &str,
     ) -> ConversationRecord {
         ConversationRecord {
             id: id.to_owned(),
@@ -413,7 +582,7 @@ mod tests {
             title: title.to_owned(),
             url: canonical_url.to_owned(),
             canonical_url: canonical_url.to_owned(),
-            browser: "TestBrowser".to_owned(),
+            browser: browser.to_owned(),
             profile: "Default".to_owned(),
             visited_at: Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap(),
         }
