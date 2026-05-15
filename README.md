@@ -48,6 +48,12 @@ cargo run -p ai-chat-history -- --database ./.ai-chat-history/history.sqlite3 sc
 cargo run -p ai-chat-history -- --database ./.ai-chat-history/history.sqlite3 search "契約書"
 ```
 
+## 検索仕様メモ
+
+- SQLite FTS5を主検索に使います。
+- 日本語の部分一致や `Claude 要件定義` のような複合検索は、語句ごとのLIKE fallbackで補完します。
+- trigram tokenizerや日本語tokenizerは、実履歴で検索漏れやランキング品質の問題が残る場合に検討します。
+
 ## 次にやること
 
 - 日本語検索品質を実履歴で確認する

@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::model::{ConversationRecord, SearchResult};
 use crate::service::Service;
@@ -163,22 +164,40 @@ impl ConversationStore {
     }
 
     fn search_like(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
-        let pattern = format!("%{}%", query.trim());
-        let mut statement = self.connection.prepare(
+        let terms = query_terms(query);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut where_clauses = Vec::with_capacity(terms.len());
+        let mut values = Vec::with_capacity(terms.len() * 5 + 1);
+
+        for term in terms {
+            where_clauses.push(
+                "(title LIKE ? OR url LIKE ? OR service LIKE ? OR browser LIKE ? OR profile LIKE ?)"
+                    .to_owned(),
+            );
+
+            let pattern = format!("%{term}%");
+            for _ in 0..5 {
+                values.push(Value::Text(pattern.clone()));
+            }
+        }
+
+        values.push(Value::Integer(limit as i64));
+        let sql = format!(
             r#"
             SELECT id, service, title, url, browser, profile, last_seen_at, has_body
               FROM conversations
-             WHERE title LIKE ?1
-                OR url LIKE ?1
-                OR service LIKE ?1
-                OR browser LIKE ?1
-                OR profile LIKE ?1
+             WHERE {}
              ORDER BY last_seen_at DESC
-             LIMIT ?2
+             LIMIT ?
             "#,
-        )?;
+            where_clauses.join(" AND ")
+        );
+        let mut statement = self.connection.prepare(&sql)?;
 
-        let rows = statement.query_map(params![pattern, limit as i64], search_result_from_row)?;
+        let rows = statement.query_map(params_from_iter(values), search_result_from_row)?;
         rows_to_results(rows)
     }
 }
@@ -281,10 +300,8 @@ pub fn default_database_path() -> PathBuf {
 }
 
 fn to_fts_query(query: &str) -> Option<String> {
-    let terms = query
-        .split_whitespace()
-        .map(|term| term.trim_matches('"'))
-        .filter(|term| !term.is_empty())
+    let terms = query_terms(query)
+        .into_iter()
         .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
         .collect::<Vec<_>>();
 
@@ -293,6 +310,15 @@ fn to_fts_query(query: &str) -> Option<String> {
     } else {
         Some(terms.join(" AND "))
     }
+}
+
+fn query_terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|term| term.trim_matches('"'))
+        .filter(|term| !term.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 fn rows_to_results(
@@ -325,4 +351,96 @@ fn search_result_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchRes
         last_seen_at,
         has_body: has_body != 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use chrono::{TimeZone, Utc};
+
+    use super::*;
+    use crate::model::ConversationRecord;
+
+    #[test]
+    fn search_finds_japanese_title_substring() -> Result<()> {
+        let db = TempDb::new("japanese-substring");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation(
+            "chatgpt:contract",
+            Service::ChatGpt,
+            "契約書レビューの相談",
+            "https://chatgpt.com/c/contract",
+        ))?;
+
+        let results = store.search("契約", 10)?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "契約書レビューの相談");
+        Ok(())
+    }
+
+    #[test]
+    fn search_matches_service_and_japanese_title_terms() -> Result<()> {
+        let db = TempDb::new("service-and-japanese");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation(
+            "claude:requirements",
+            Service::Claude,
+            "要件定義レビュー",
+            "https://claude.ai/chat/requirements",
+        ))?;
+
+        let results = store.search("Claude 要件定義", 10)?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].service, Service::Claude);
+        assert_eq!(results[0].title, "要件定義レビュー");
+        Ok(())
+    }
+
+    fn conversation(
+        id: &str,
+        service: Service,
+        title: &str,
+        canonical_url: &str,
+    ) -> ConversationRecord {
+        ConversationRecord {
+            id: id.to_owned(),
+            service,
+            conversation_id: Some(id.split(':').nth(1).unwrap_or(id).to_owned()),
+            title: title.to_owned(),
+            url: canonical_url.to_owned(),
+            canonical_url: canonical_url.to_owned(),
+            browser: "TestBrowser".to_owned(),
+            profile: "Default".to_owned(),
+            visited_at: Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap(),
+        }
+    }
+
+    struct TempDb {
+        path: PathBuf,
+    }
+
+    impl TempDb {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "ai-chat-history-{name}-{}-{}.sqlite3",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            ));
+            Self { path }
+        }
+
+        fn path(&self) -> PathBuf {
+            self.path.clone()
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }

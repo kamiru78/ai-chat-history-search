@@ -656,6 +656,13 @@ SQLite + FTS5
 - バックアップや移行が容易。
 - MVPに十分な性能が見込める。
 
+MVP時点の日本語検索方針:
+
+- SQLite FTS5を主検索に使う。
+- FTS5標準tokenizerだけでは、日本語の部分一致や `Claude 要件定義` のようなサービス名+日本語語句の複合検索が弱い。
+- MVPではLIKE fallbackを語句ごとのAND検索として実装し、タイトル、URL、service、browser、profileを横断して補完する。
+- trigram tokenizerや日本語tokenizerは、実履歴で検索漏れやランキング品質の問題が残る場合に追加検討する。
+
 ### ブラウザ拡張
 
 推奨:
@@ -703,8 +710,9 @@ Manifest V3 + TypeScript
 - [x] `cargo check` を実行する。
 - [x] 実際のChrome History DBで `ai-chat-history scan` を実行する。
 - [x] 実履歴で `ai-chat-history search "検索語"` を実行して基本動作を確認する。
-- [ ] FTS5だけでは弱い日本語検索ケースを洗い出す。
-- [ ] 必要ならLIKE fallback、trigram tokenizer、日本語tokenizerの優先順位を決める。
+- [x] FTS5だけでは弱い日本語検索ケースを洗い出す。
+- [x] 必要ならLIKE fallback、trigram tokenizer、日本語tokenizerの優先順位を決める。
+- [x] 日本語部分一致とサービス名+日本語語句の検索挙動をテストで固定する。
 
 ## 8.1 Phase 0: 調査・検証
 
@@ -721,8 +729,8 @@ Manifest V3 + TypeScript
 - [ ] Claudeの会話URLパターンを確認する。
 - [ ] Geminiの会話URLパターンを確認する。
 - [ ] 各サービスでブラウザ履歴に残るtitleを確認する。
-- [ ] SQLite FTS5で日本語検索がどの程度使えるか検証する。
-- [ ] 日本語検索のためにtrigram tokenizer等が必要か検証する。
+- [x] SQLite FTS5で日本語検索がどの程度使えるか検証する。
+- [x] 日本語検索のためにtrigram tokenizer等が必要か検証する。
 - [ ] macOS / Windows / Linuxで履歴DB読み取り権限を確認する。
 - [ ] Tauriで履歴DBを安全に読み取れるか検証する。
 - [ ] Tauri commandでRustの検索APIをTypeScript UIから呼べることを確認する。
@@ -744,7 +752,8 @@ Manifest V3 + TypeScript
 - [x] conversationsテーブルへupsertする。
 - [x] FTSインデックスを作る。
 - [x] CLIからタイトル/URL検索できるようにする。
-- [ ] 日本語タイトル検索の実用性を実履歴で確認する。
+- [x] 日本語タイトル検索の実用性をテストで確認する。
+- [ ] 日本語タイトル検索の実用性を実履歴で追加確認する。
 - [ ] CLI PoCの結果をもとにUI化する価値を判断する。
 
 ## 8.3 Phase 2: Tauri MVP デスクトップアプリ
