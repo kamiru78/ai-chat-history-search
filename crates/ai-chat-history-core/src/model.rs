@@ -1,8 +1,9 @@
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 use crate::service::Service;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConversationRecord {
     pub id: String,
     pub service: Service,
@@ -15,7 +16,7 @@ pub struct ConversationRecord {
     pub visited_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SearchResult {
     pub id: String,
     pub service: Service,

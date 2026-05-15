@@ -713,6 +713,15 @@ Manifest V3 + TypeScript
 - [x] FTS5だけでは弱い日本語検索ケースを洗い出す。
 - [x] 必要ならLIKE fallback、trigram tokenizer、日本語tokenizerの優先順位を決める。
 - [x] 日本語部分一致とサービス名+日本語語句の検索挙動をテストで固定する。
+- [x] 実履歴DBでUI化判断に必要な母数を確認する。
+  - unique conversations: 315
+  - visits: 326
+  - profiles: Arc Default, Chrome Profile 2
+  - Japanese-looking titles: 92
+- [x] Tauri + TypeScriptの最小デスクトップUIを追加する。
+- [x] Tauri commandからRust coreのscan/searchを呼べるようにする。
+- [x] `npm run build` でフロントエンドを検証する。
+- [x] `cargo check -p ai-chat-history-desktop` でTauri command境界を検証する。
 
 ## 8.1 Phase 0: 調査・検証
 
@@ -753,24 +762,24 @@ Manifest V3 + TypeScript
 - [x] FTSインデックスを作る。
 - [x] CLIからタイトル/URL検索できるようにする。
 - [x] 日本語タイトル検索の実用性をテストで確認する。
-- [ ] 日本語タイトル検索の実用性を実履歴で追加確認する。
-- [ ] CLI PoCの結果をもとにUI化する価値を判断する。
+- [x] 日本語タイトル検索の実用性を実履歴で追加確認する。
+- [x] CLI PoCの結果をもとにUI化する価値を判断する。
 
 ## 8.3 Phase 2: Tauri MVP デスクトップアプリ
 
-- [ ] Tauri + TypeScriptのプロジェクト雛形を作成する。
-- [ ] Rust CLIで作ったスキャン/検索ロジックをTauriから再利用できる構成にする。
-- [ ] Tauri commandとして検索APIを公開する。
-- [ ] Tauri commandとしてインデックス再構築APIを公開する。
-- [ ] 検索UIを作る。
+- [x] Tauri + TypeScriptのプロジェクト雛形を作成する。
+- [x] Rust CLIで作ったスキャン/検索ロジックをTauriから再利用できる構成にする。
+- [x] Tauri commandとして検索APIを公開する。
+- [x] Tauri commandとしてインデックス再構築APIを公開する。
+- [x] 検索UIを作る。
 - [ ] 検索結果からURLを開く処理を作る。
 - [ ] サービス別フィルタを作る。
 - [ ] ブラウザ別フィルタを作る。
-- [ ] インデックス再構築ボタンを作る。
+- [x] インデックス再構築ボタンを作る。
 - [ ] インデックス状況画面を作る。
 - [ ] エラーログ表示を作る。
 - [ ] ローカルDB削除機能を作る。
-- [ ] READMEとセットアップ手順を書く。
+- [x] READMEとセットアップ手順を書く。
 
 ## 8.4 Phase 3: 本文検索用ブラウザ拡張
 

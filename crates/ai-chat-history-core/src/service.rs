@@ -1,7 +1,12 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Service {
+    #[serde(rename = "chatgpt")]
     ChatGpt,
+    #[serde(rename = "claude")]
     Claude,
+    #[serde(rename = "gemini")]
     Gemini,
 }
 

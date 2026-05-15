@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "apps/desktop/src-tauri",
   "crates/ai-chat-history-cli",
   "crates/ai-chat-history-core",
 ]
@@ -12,6 +13,7 @@ repository = "https://github.com/kamiru78/ai-chat-history-search"
 
 [workspace.dependencies]
 anyhow = "1"
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 rusqlite = { version = "0.39", features = ["chrono"] }
+serde = { version = "1", features = ["derive"] }

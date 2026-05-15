@@ -7,6 +7,8 @@ ChatGPT、Claude、Gemini のブラウザ履歴をローカルで読み取り、
 ## 現在の構成
 
 ```text
+apps/
+  desktop/               # Tauri + React の最小検索UI
 crates/
   ai-chat-history-core/  # 履歴スキャン、URL分類、SQLite/FTS、検索
   ai-chat-history-cli/   # scan/search CLI
@@ -48,6 +50,29 @@ cargo run -p ai-chat-history -- --database ./.ai-chat-history/history.sqlite3 sc
 cargo run -p ai-chat-history -- --database ./.ai-chat-history/history.sqlite3 search "契約書"
 ```
 
+## デスクトップUI
+
+Tauri + Reactの最小UIを起動します。
+
+```sh
+cd apps/desktop
+npm install
+npm run tauri:dev
+```
+
+フロントエンドだけを検証する場合:
+
+```sh
+cd apps/desktop
+npm run build
+```
+
+Tauri側のRust commandだけを検証する場合:
+
+```sh
+cargo check -p ai-chat-history-desktop
+```
+
 ## 検索仕様メモ
 
 - SQLite FTS5を主検索に使います。
@@ -56,6 +81,7 @@ cargo run -p ai-chat-history -- --database ./.ai-chat-history/history.sqlite3 se
 
 ## 次にやること
 
-- 日本語検索品質を実履歴で確認する
-- Firefox / Safariの履歴DB調査を進める
-- Tauri UIからRust検索APIを呼ぶPoCを作る
+- `npm run tauri:dev` でTauri実アプリ上のscan/searchを確認する
+- 検索結果からURLを開く処理を作る
+- サービス別・ブラウザ別フィルタを作る
+- インデックス状況とエラー表示を整える

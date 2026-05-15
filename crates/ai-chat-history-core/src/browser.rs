@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
+use serde::Serialize;
 
 use crate::model::ConversationRecord;
 use crate::service::classify_url;
 use crate::time::chrome_time_to_utc;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BrowserProfile {
     pub browser: String,
     pub profile: String,
@@ -22,7 +23,7 @@ pub struct ScanOptions {
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ScanSummary {
     pub profiles_scanned: usize,
     pub records_found: usize,
