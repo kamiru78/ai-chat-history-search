@@ -26,6 +26,11 @@ type FilterOptions = {
   browsers: string[];
 };
 
+type DeleteDatabaseResponse = {
+  database_path: string;
+  removed_files: string[];
+};
+
 type IndexBucket = {
   label: string;
   count: number;
@@ -43,6 +48,13 @@ type IndexStatus = {
   updated_at: string | null;
 };
 
+type ErrorLogEntry = {
+  id: string;
+  occurredAt: string;
+  source: string;
+  message: string;
+};
+
 const serviceLabel: Record<Service, string> = {
   chatgpt: "ChatGPT",
   claude: "Claude",
@@ -58,6 +70,7 @@ function App() {
   const [selectedBrowsers, setSelectedBrowsers] = useState<string[]>([]);
   const [browserOptions, setBrowserOptions] = useState<string[]>([]);
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
+  const [errorLog, setErrorLog] = useState<ErrorLogEntry[]>([]);
 
   useEffect(() => {
     void refreshMetadata();
@@ -93,7 +106,7 @@ function App() {
       setResults(nextResults);
       setStatus(`${nextResults.length}件`);
     } catch (error) {
-      setStatus(String(error));
+      recordError("検索", error);
     } finally {
       setIsBusy(false);
     }
@@ -109,7 +122,32 @@ function App() {
         await search(query);
       }
     } catch (error) {
-      setStatus(String(error));
+      recordError("再スキャン", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function deleteDatabase() {
+    const confirmed = window.confirm(
+      "ローカルDBを削除します。ブラウザ履歴は削除されません。続行しますか？",
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<DeleteDatabaseResponse>("delete_local_database");
+      setResults([]);
+      await refreshMetadata();
+      setStatus(
+        response.removed_files.length === 0
+          ? "削除対象のDBはありませんでした"
+          : `${response.removed_files.length}個のDBファイルを削除しました`,
+      );
+    } catch (error) {
+      recordError("DB削除", error);
     } finally {
       setIsBusy(false);
     }
@@ -128,7 +166,7 @@ function App() {
         return next.length === current.length ? current : next;
       });
     } catch (error) {
-      setStatus(String(error));
+      recordError("フィルタ更新", error);
     }
   }
 
@@ -137,7 +175,7 @@ function App() {
       const nextStatus = await invoke<IndexStatus>("get_index_status");
       setIndexStatus(nextStatus);
     } catch (error) {
-      setStatus(String(error));
+      recordError("インデックス状況", error);
     }
   }
 
@@ -147,10 +185,27 @@ function App() {
       await invoke("open_conversation_url", { url: result.url });
       setStatus(`${serviceLabel[result.service]}を開きました`);
     } catch (error) {
-      setStatus(String(error));
+      recordError("URLを開く", error);
     } finally {
       setIsBusy(false);
     }
+  }
+
+  function recordError(source: string, error: unknown) {
+    const message = String(error);
+    const occurredAt = new Date().toISOString();
+    setStatus(message);
+    setErrorLog((current) =>
+      [
+        {
+          id: `${occurredAt}-${Math.random().toString(36).slice(2)}`,
+          occurredAt,
+          source,
+          message,
+        },
+        ...current,
+      ].slice(0, 10),
+    );
   }
 
   function toggleService(service: Service) {
@@ -176,6 +231,9 @@ function App() {
           </button>
           <button type="button" disabled={isBusy} onClick={scan}>
             再スキャン
+          </button>
+          <button className="danger-button" type="button" disabled={isBusy} onClick={deleteDatabase}>
+            DB削除
           </button>
         </form>
         <div className="filter-row">
@@ -247,6 +305,30 @@ function App() {
           </div>
         </section>
       )}
+
+      <section className="error-panel" aria-label="エラーログ">
+        <div className="error-head">
+          <span>エラーログ</span>
+          {errorLog.length > 0 && (
+            <button type="button" onClick={() => setErrorLog([])}>
+              クリア
+            </button>
+          )}
+        </div>
+        {errorLog.length === 0 ? (
+          <div className="error-empty">エラーなし</div>
+        ) : (
+          <ol className="error-list">
+            {errorLog.map((entry) => (
+              <li key={entry.id}>
+                <time>{formatDate(entry.occurredAt)}</time>
+                <strong>{entry.source}</strong>
+                <span>{entry.message}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
 
       <section className="results" aria-live="polite">
         {results.map((result) => (

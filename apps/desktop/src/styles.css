@@ -31,7 +31,7 @@ input {
 
 .search-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   gap: 8px;
 }
 
@@ -57,6 +57,11 @@ input {
   border-color: #2458c2;
   background: #2458c2;
   color: #ffffff;
+}
+
+.search-row button.danger-button {
+  border-color: #c74a2c;
+  color: #9f3218;
 }
 
 .search-row button:disabled {
@@ -174,6 +179,73 @@ input {
 }
 
 .index-foot span:last-child {
+  overflow-wrap: anywhere;
+}
+
+.error-panel {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #d8dde5;
+  padding-bottom: 12px;
+}
+
+.error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.error-head span {
+  color: #384150;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.error-head button {
+  height: 28px;
+  border: 1px solid #c9ced6;
+  border-radius: 6px;
+  padding: 0 10px;
+  background: #ffffff;
+  color: #384150;
+  font-size: 12px;
+}
+
+.error-empty {
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.error-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.error-list li {
+  display: grid;
+  grid-template-columns: minmax(120px, auto) minmax(80px, auto) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  min-width: 0;
+  color: #4f5663;
+  font-size: 12px;
+}
+
+.error-list time {
+  color: #6b7280;
+}
+
+.error-list strong {
+  color: #9f3218;
+}
+
+.error-list span {
   overflow-wrap: anywhere;
 }
 

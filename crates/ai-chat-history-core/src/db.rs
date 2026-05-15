@@ -78,9 +78,16 @@ impl ConversationStore {
     pub fn list_browsers(&self) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare(
             r#"
-            SELECT DISTINCT browser
-              FROM conversations
-             WHERE trim(browser) <> ''
+            SELECT browser
+              FROM (
+                SELECT browser
+                  FROM conversations
+                 WHERE trim(browser) <> ''
+                UNION
+                SELECT browser
+                  FROM conversation_visits
+                 WHERE trim(browser) <> ''
+              )
              ORDER BY browser
             "#,
         )?;
@@ -105,18 +112,8 @@ impl ConversationStore {
                 "conversations",
                 "trim(service) <> ''",
             )?,
-            browsers: bucket_rows(
-                &self.connection,
-                "browser",
-                "conversations",
-                "trim(browser) <> ''",
-            )?,
-            profiles: bucket_rows(
-                &self.connection,
-                "profile",
-                "conversations",
-                "trim(profile) <> ''",
-            )?,
+            browsers: visit_bucket_rows(&self.connection, "browser")?,
+            profiles: visit_bucket_rows(&self.connection, "profile")?,
             last_seen_at: max_datetime(&self.connection, "conversations", "last_seen_at")?,
             updated_at: max_datetime(&self.connection, "conversations", "updated_at")?,
         })
@@ -246,7 +243,7 @@ impl ConversationStore {
 
         for term in terms {
             where_clauses.push(
-                "(title LIKE ? OR url LIKE ? OR service LIKE ? OR browser LIKE ? OR profile LIKE ?)"
+                "(c.title LIKE ? OR c.url LIKE ? OR c.service LIKE ? OR c.browser LIKE ? OR c.profile LIKE ?)"
                     .to_owned(),
             );
 
@@ -258,14 +255,14 @@ impl ConversationStore {
 
         values.extend(filter_values(filters));
         values.push(Value::Integer(limit as i64));
-        let filter_sql = filter_where_sql("", filters);
+        let filter_sql = filter_where_sql("c", filters);
         let sql = format!(
             r#"
-            SELECT id, service, title, url, browser, profile, last_seen_at, has_body
-              FROM conversations
+            SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body
+              FROM conversations c
              WHERE {}
                {filter_sql}
-             ORDER BY last_seen_at DESC
+             ORDER BY c.last_seen_at DESC
              LIMIT ?
             "#,
             where_clauses.join(" AND ")
@@ -320,6 +317,34 @@ fn bucket_rows(
     Ok(buckets)
 }
 
+fn visit_bucket_rows(connection: &Connection, column: &str) -> Result<Vec<IndexBucket>> {
+    let sql = format!(
+        r#"
+        SELECT {column}, COUNT(DISTINCT conversation_id)
+          FROM conversation_visits
+         WHERE trim({column}) <> ''
+         GROUP BY {column}
+         ORDER BY COUNT(DISTINCT conversation_id) DESC, {column}
+        "#,
+    );
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement.query_map([], |row| {
+        let count: i64 = row.get(1)?;
+
+        Ok(IndexBucket {
+            label: row.get(0)?,
+            count: count as usize,
+        })
+    })?;
+    let mut buckets = Vec::new();
+
+    for row in rows {
+        buckets.push(row?);
+    }
+
+    Ok(buckets)
+}
+
 fn max_datetime(
     connection: &Connection,
     table: &str,
@@ -349,8 +374,12 @@ fn filter_where_sql(alias: &str, filters: &SearchFilters) -> String {
 
     if !filters.browsers.is_empty() {
         clauses.push(format!(
-            "{}browser IN ({})",
-            prefix,
+            "EXISTS (
+                SELECT 1
+                  FROM conversation_visits v
+                 WHERE v.conversation_id = {prefix}id
+                   AND v.browser IN ({})
+            )",
             placeholders(filters.browsers.len())
         ));
     }
@@ -396,6 +425,8 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
         )
         ON CONFLICT(id) DO UPDATE SET
           title = CASE
+            WHEN trim(excluded.title) = ''
+            THEN conversations.title
             WHEN excluded.last_seen_at >= conversations.last_seen_at
             THEN excluded.title
             ELSE conversations.title
@@ -638,6 +669,115 @@ mod tests {
         ))?;
 
         assert_eq!(store.list_browsers()?, vec!["Arc", "Chrome"]);
+        Ok(())
+    }
+
+    #[test]
+    fn browser_filter_matches_any_visit_source_for_merged_conversation() -> Result<()> {
+        let db = TempDb::new("merged-browser-filter");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:shared",
+            Service::ChatGpt,
+            "共有した設計相談",
+            "https://chatgpt.com/c/shared",
+            "Chrome",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 14, 12, 0, 0).unwrap(),
+        ))?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:shared",
+            Service::ChatGpt,
+            "共有した設計相談",
+            "https://chatgpt.com/c/shared",
+            "Arc",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 15, 12, 0, 0).unwrap(),
+        ))?;
+
+        let results = store.search_with_filters(
+            "設計",
+            &SearchFilters {
+                services: Vec::new(),
+                browsers: vec!["Chrome".to_owned()],
+            },
+            10,
+        )?;
+        let status = store.index_status()?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "chatgpt:shared");
+        assert_eq!(store.list_browsers()?, vec!["Arc", "Chrome"]);
+        assert_eq!(status.browsers.len(), 2);
+        assert!(status
+            .browsers
+            .iter()
+            .any(|bucket| bucket.label == "Chrome" && bucket.count == 1));
+        assert!(status
+            .browsers
+            .iter()
+            .any(|bucket| bucket.label == "Arc" && bucket.count == 1));
+        Ok(())
+    }
+
+    #[test]
+    fn upsert_updates_title_from_newer_visit_for_same_conversation() -> Result<()> {
+        let db = TempDb::new("title-update");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:title",
+            Service::ChatGpt,
+            "最初のタイトル",
+            "https://chatgpt.com/c/title",
+            "Chrome",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 14, 12, 0, 0).unwrap(),
+        ))?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:title",
+            Service::ChatGpt,
+            "新しいタイトル",
+            "https://chatgpt.com/c/title",
+            "Chrome",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 15, 12, 0, 0).unwrap(),
+        ))?;
+
+        let results = store.search("新しい", 10)?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "新しいタイトル");
+        Ok(())
+    }
+
+    #[test]
+    fn upsert_keeps_existing_title_when_newer_visit_title_is_blank() -> Result<()> {
+        let db = TempDb::new("blank-title-update");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:blank-title",
+            Service::ChatGpt,
+            "最初のタイトル",
+            "https://chatgpt.com/c/blank-title",
+            "Chrome",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 14, 12, 0, 0).unwrap(),
+        ))?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:blank-title",
+            Service::ChatGpt,
+            "   ",
+            "https://chatgpt.com/c/blank-title",
+            "Arc",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 15, 12, 0, 0).unwrap(),
+        ))?;
+
+        let results = store.search("最初", 10)?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "最初のタイトル");
+        assert_eq!(results[0].browser, "Arc");
         Ok(())
     }
 
