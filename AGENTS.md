@@ -1,4 +1,15 @@
 ## リポジトリ構成
+- このリポジトリは Rust workspace で、ルートの `Cargo.toml` が以下の member を束ねる。
+  - `crates/ai-chat-history-core`: ブラウザ履歴スキャン、AIチャットURL分類、SQLite/FTS保存、検索ロジックの中核。
+  - `crates/ai-chat-history-cli`: `scan` / `search` を実行する検証用CLI。core crate を利用する薄い入口。
+  - `apps/desktop/src-tauri`: Tauri 2 のRustバックエンド。core crate を呼び出す Tauri command とURLを開く処理を持つ。
+- `apps/desktop` は Tauri + React + Vite のデスクトップアプリ本体。
+  - `apps/desktop/src/main.tsx`: React UI の入口。
+  - `apps/desktop/src/styles.css`: デスクトップUIのスタイル。
+  - `apps/desktop/src-tauri/src/main.rs`: Tauri command とアプリ起動処理。
+  - `apps/desktop/package.json`: Vite/Tauri の npm scripts とフロントエンド依存。
+- `ai-chat-history-desktop-app-plan.md` はデスクトップアプリ化の計画メモ。実装判断の背景確認に使う。
+- `.ai-chat-history/`, `target/`, `apps/desktop/node_modules/`, `apps/desktop/dist/` はローカル状態または生成物で、通常は編集・レビュー対象から外す。
 
 ## 基本ルール
 - 不具合対応では、まず原因・影響範囲・守るべき仕様/不変条件を整理し、安易な局所修正を行わないこと
