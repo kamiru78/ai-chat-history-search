@@ -33,3 +33,21 @@ pub struct SearchFilters {
     pub services: Vec<Service>,
     pub browsers: Vec<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IndexBucket {
+    pub label: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IndexStatus {
+    pub conversation_count: usize,
+    pub visit_count: usize,
+    pub body_count: usize,
+    pub services: Vec<IndexBucket>,
+    pub browsers: Vec<IndexBucket>,
+    pub profiles: Vec<IndexBucket>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+}

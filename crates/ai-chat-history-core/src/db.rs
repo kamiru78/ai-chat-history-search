@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
-use crate::model::{ConversationRecord, SearchFilters, SearchResult};
+use crate::model::{ConversationRecord, IndexBucket, IndexStatus, SearchFilters, SearchResult};
 use crate::service::Service;
 
 #[derive(Debug, Clone)]
@@ -92,6 +92,34 @@ impl ConversationStore {
         }
 
         Ok(browsers)
+    }
+
+    pub fn index_status(&self) -> Result<IndexStatus> {
+        Ok(IndexStatus {
+            conversation_count: count_rows(&self.connection, "conversations")?,
+            visit_count: count_rows(&self.connection, "conversation_visits")?,
+            body_count: count_where(&self.connection, "conversations", "has_body <> 0")?,
+            services: bucket_rows(
+                &self.connection,
+                "service",
+                "conversations",
+                "trim(service) <> ''",
+            )?,
+            browsers: bucket_rows(
+                &self.connection,
+                "browser",
+                "conversations",
+                "trim(browser) <> ''",
+            )?,
+            profiles: bucket_rows(
+                &self.connection,
+                "profile",
+                "conversations",
+                "trim(profile) <> ''",
+            )?,
+            last_seen_at: max_datetime(&self.connection, "conversations", "last_seen_at")?,
+            updated_at: max_datetime(&self.connection, "conversations", "updated_at")?,
+        })
     }
 
     fn migrate(&self) -> Result<()> {
@@ -247,6 +275,60 @@ impl ConversationStore {
         let rows = statement.query_map(params_from_iter(values), search_result_from_row)?;
         rows_to_results(rows)
     }
+}
+
+fn count_rows(connection: &Connection, table: &str) -> Result<usize> {
+    count_where(connection, table, "1 = 1")
+}
+
+fn count_where(connection: &Connection, table: &str, condition: &str) -> Result<usize> {
+    let sql = format!("SELECT COUNT(*) FROM {table} WHERE {condition}");
+    let count = connection.query_row(&sql, [], |row| row.get::<_, i64>(0))?;
+    Ok(count as usize)
+}
+
+fn bucket_rows(
+    connection: &Connection,
+    column: &str,
+    table: &str,
+    condition: &str,
+) -> Result<Vec<IndexBucket>> {
+    let sql = format!(
+        r#"
+        SELECT {column}, COUNT(*)
+          FROM {table}
+         WHERE {condition}
+         GROUP BY {column}
+         ORDER BY COUNT(*) DESC, {column}
+        "#,
+    );
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement.query_map([], |row| {
+        let count: i64 = row.get(1)?;
+
+        Ok(IndexBucket {
+            label: row.get(0)?,
+            count: count as usize,
+        })
+    })?;
+    let mut buckets = Vec::new();
+
+    for row in rows {
+        buckets.push(row?);
+    }
+
+    Ok(buckets)
+}
+
+fn max_datetime(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<Option<DateTime<Utc>>> {
+    let sql = format!("SELECT MAX({column}) FROM {table}");
+    connection
+        .query_row(&sql, [], |row| row.get::<_, Option<DateTime<Utc>>>(0))
+        .map_err(Into::into)
 }
 
 fn filter_where_sql(alias: &str, filters: &SearchFilters) -> String {
@@ -559,6 +641,56 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn index_status_summarizes_stored_conversations() -> Result<()> {
+        let db = TempDb::new("index-status");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:chrome",
+            Service::ChatGpt,
+            "Chromeの会話",
+            "https://chatgpt.com/c/chrome",
+            "Chrome",
+            "Profile 2",
+            Utc.with_ymd_and_hms(2026, 5, 14, 12, 0, 0).unwrap(),
+        ))?;
+        store.upsert_conversation(&conversation_at(
+            "claude:arc",
+            Service::Claude,
+            "Arcの会話",
+            "https://claude.ai/chat/arc",
+            "Arc",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 15, 8, 0, 0).unwrap(),
+        ))?;
+        store.upsert_conversation(&conversation_at(
+            "gemini:chrome",
+            Service::Gemini,
+            "Chromeの別会話",
+            "https://gemini.google.com/app/chrome",
+            "Chrome",
+            "Profile 2",
+            Utc.with_ymd_and_hms(2026, 5, 16, 9, 30, 0).unwrap(),
+        ))?;
+
+        let status = store.index_status()?;
+
+        assert_eq!(status.conversation_count, 3);
+        assert_eq!(status.visit_count, 3);
+        assert_eq!(status.body_count, 0);
+        assert_eq!(status.services[0].label, "chatgpt");
+        assert_eq!(status.browsers[0].label, "Chrome");
+        assert_eq!(status.browsers[0].count, 2);
+        assert_eq!(status.profiles[0].label, "Profile 2");
+        assert_eq!(status.profiles[0].count, 2);
+        assert_eq!(
+            status.last_seen_at,
+            Some(Utc.with_ymd_and_hms(2026, 5, 16, 9, 30, 0).unwrap())
+        );
+        assert!(status.updated_at.is_some());
+        Ok(())
+    }
+
     fn conversation(
         id: &str,
         service: Service,
@@ -575,6 +707,26 @@ mod tests {
         canonical_url: &str,
         browser: &str,
     ) -> ConversationRecord {
+        conversation_at(
+            id,
+            service,
+            title,
+            canonical_url,
+            browser,
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap(),
+        )
+    }
+
+    fn conversation_at(
+        id: &str,
+        service: Service,
+        title: &str,
+        canonical_url: &str,
+        browser: &str,
+        profile: &str,
+        visited_at: DateTime<Utc>,
+    ) -> ConversationRecord {
         ConversationRecord {
             id: id.to_owned(),
             service,
@@ -583,8 +735,8 @@ mod tests {
             url: canonical_url.to_owned(),
             canonical_url: canonical_url.to_owned(),
             browser: browser.to_owned(),
-            profile: "Default".to_owned(),
-            visited_at: Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap(),
+            profile: profile.to_owned(),
+            visited_at,
         }
     }
 

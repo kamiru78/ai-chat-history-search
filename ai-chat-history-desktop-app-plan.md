@@ -722,6 +722,7 @@ Manifest V3 + TypeScript
 - [x] Tauri commandからRust coreのscan/searchを呼べるようにする。
 - [x] 検索結果からURLを開くTauri commandとUIボタンを追加する。
 - [x] サービス別・ブラウザ別フィルタをDB検索とUIに追加する。
+- [x] インデックス状況を集計するcore API、Tauri command、UI表示を追加する。
 - [x] `npm run build` でフロントエンドを検証する。
 - [x] `cargo check -p ai-chat-history-desktop` でTauri command境界を検証する。
 
@@ -780,7 +781,7 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] サービス別フィルタを作る。
 - [x] ブラウザ別フィルタを作る。
 - [x] インデックス再構築ボタンを作る。
-- [ ] インデックス状況画面を作る。
+- [x] インデックス状況画面を作る。
 - [ ] エラーログ表示を作る。
 - [ ] ローカルDB削除機能を作る。
 - [x] READMEとセットアップ手順を書く。

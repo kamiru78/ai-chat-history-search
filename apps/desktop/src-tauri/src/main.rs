@@ -1,6 +1,6 @@
 use ai_chat_history_core::{
-    default_database_path, scan_browser_history, ConnectionOptions, ConversationStore, ScanOptions,
-    SearchFilters, SearchResult, Service,
+    default_database_path, scan_browser_history, ConnectionOptions, ConversationStore, IndexStatus,
+    ScanOptions, SearchFilters, SearchResult, Service,
 };
 use serde::Serialize;
 use std::process::Command;
@@ -15,6 +15,13 @@ struct ScanResponse {
 #[derive(Debug, Serialize)]
 struct FilterOptions {
     browsers: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct IndexStatusResponse {
+    database_path: String,
+    #[serde(flatten)]
+    status: IndexStatus,
 }
 
 #[tauri::command]
@@ -61,6 +68,21 @@ fn list_filter_options() -> Result<FilterOptions, String> {
     let browsers = store.list_browsers().map_err(|error| error.to_string())?;
 
     Ok(FilterOptions { browsers })
+}
+
+#[tauri::command]
+fn get_index_status() -> Result<IndexStatusResponse, String> {
+    let database_path = default_database_path();
+    let store = ConversationStore::open(&ConnectionOptions {
+        path: database_path.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    let status = store.index_status().map_err(|error| error.to_string())?;
+
+    Ok(IndexStatusResponse {
+        database_path: database_path.display().to_string(),
+        status,
+    })
 }
 
 #[tauri::command]
@@ -149,6 +171,7 @@ fn main() {
             search_conversations,
             scan_history,
             list_filter_options,
+            get_index_status,
             open_conversation_url
         ])
         .run(tauri::generate_context!())

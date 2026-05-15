@@ -98,6 +98,85 @@ input {
   font-size: 13px;
 }
 
+.index-panel {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+  border-top: 1px solid #d8dde5;
+  border-bottom: 1px solid #d8dde5;
+  padding: 12px 0;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.metric-item {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.metric-item span,
+.breakdown-grid > div > span,
+.index-foot {
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.metric-item strong {
+  overflow-wrap: anywhere;
+  color: #1f2937;
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+.breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.breakdown-grid > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.bucket-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.bucket,
+.bucket-empty {
+  border: 1px solid #d8dde5;
+  border-radius: 6px;
+  padding: 3px 7px;
+  background: #ffffff;
+  color: #384150;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.bucket-empty {
+  color: #8a93a3;
+}
+
+.index-foot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+}
+
+.index-foot span:last-child {
+  overflow-wrap: anywhere;
+}
+
 .results {
   display: grid;
   gap: 8px;

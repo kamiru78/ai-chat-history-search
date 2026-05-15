@@ -26,6 +26,23 @@ type FilterOptions = {
   browsers: string[];
 };
 
+type IndexBucket = {
+  label: string;
+  count: number;
+};
+
+type IndexStatus = {
+  database_path: string;
+  conversation_count: number;
+  visit_count: number;
+  body_count: number;
+  services: IndexBucket[];
+  browsers: IndexBucket[];
+  profiles: IndexBucket[];
+  last_seen_at: string | null;
+  updated_at: string | null;
+};
+
 const serviceLabel: Record<Service, string> = {
   chatgpt: "ChatGPT",
   claude: "Claude",
@@ -40,9 +57,10 @@ function App() {
   const [selectedServices, setSelectedServices] = useState<Service[]>([]);
   const [selectedBrowsers, setSelectedBrowsers] = useState<string[]>([]);
   const [browserOptions, setBrowserOptions] = useState<string[]>([]);
+  const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
 
   useEffect(() => {
-    void loadFilterOptions();
+    void refreshMetadata();
   }, []);
 
   useEffect(() => {
@@ -86,7 +104,7 @@ function App() {
     try {
       const response = await invoke<ScanResponse>("scan_history", { limit: 2000 });
       setStatus(`${response.scanned}件をスキャンし、${response.stored}件を保存しました`);
-      await loadFilterOptions();
+      await refreshMetadata();
       if (query.trim()) {
         await search(query);
       }
@@ -97,6 +115,10 @@ function App() {
     }
   }
 
+  async function refreshMetadata() {
+    await Promise.all([loadFilterOptions(), loadIndexStatus()]);
+  }
+
   async function loadFilterOptions() {
     try {
       const options = await invoke<FilterOptions>("list_filter_options");
@@ -105,6 +127,15 @@ function App() {
         const next = current.filter((browser) => options.browsers.includes(browser));
         return next.length === current.length ? current : next;
       });
+    } catch (error) {
+      setStatus(String(error));
+    }
+  }
+
+  async function loadIndexStatus() {
+    try {
+      const nextStatus = await invoke<IndexStatus>("get_index_status");
+      setIndexStatus(nextStatus);
     } catch (error) {
       setStatus(String(error));
     }
@@ -176,6 +207,47 @@ function App() {
         <div className="status-row">{isBusy ? "処理中..." : status}</div>
       </section>
 
+      {indexStatus && (
+        <section className="index-panel" aria-label="インデックス状況">
+          <div className="metric-grid">
+            <div className="metric-item">
+              <span>会話</span>
+              <strong>{formatNumber(indexStatus.conversation_count)}件</strong>
+            </div>
+            <div className="metric-item">
+              <span>訪問</span>
+              <strong>{formatNumber(indexStatus.visit_count)}件</strong>
+            </div>
+            <div className="metric-item">
+              <span>本文あり</span>
+              <strong>{formatNumber(indexStatus.body_count)}件</strong>
+            </div>
+            <div className="metric-item">
+              <span>最終訪問</span>
+              <strong>{formatDateOrDash(indexStatus.last_seen_at)}</strong>
+            </div>
+          </div>
+          <div className="breakdown-grid">
+            <div>
+              <span>サービス</span>
+              <div className="bucket-list">{renderBuckets(indexStatus.services)}</div>
+            </div>
+            <div>
+              <span>ブラウザ</span>
+              <div className="bucket-list">{renderBuckets(indexStatus.browsers)}</div>
+            </div>
+            <div>
+              <span>プロファイル</span>
+              <div className="bucket-list">{renderBuckets(indexStatus.profiles)}</div>
+            </div>
+          </div>
+          <div className="index-foot">
+            <span>更新 {formatDateOrDash(indexStatus.updated_at)}</span>
+            <span>{indexStatus.database_path}</span>
+          </div>
+        </section>
+      )}
+
       <section className="results" aria-live="polite">
         {results.map((result) => (
           <article className="result-item" key={result.id}>
@@ -200,12 +272,36 @@ function App() {
   );
 }
 
+function renderBuckets(buckets: IndexBucket[]) {
+  if (buckets.length === 0) {
+    return <span className="bucket-empty">-</span>;
+  }
+
+  return buckets.map((bucket) => (
+    <span className="bucket" key={bucket.label}>
+      {bucketLabel(bucket.label)} {formatNumber(bucket.count)}
+    </span>
+  ));
+}
+
+function bucketLabel(label: string) {
+  return serviceLabel[label as Service] ?? label;
+}
+
 function toggleValue<T>(values: T[], value: T) {
   if (values.includes(value)) {
     return values.filter((current) => current !== value);
   }
 
   return [...values, value];
+}
+
+function formatNumber(value: number) {
+  return new Intl.NumberFormat().format(value);
+}
+
+function formatDateOrDash(value: string | null) {
+  return value ? formatDate(value) : "-";
 }
 
 function formatDate(value: string) {
