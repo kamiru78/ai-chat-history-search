@@ -594,31 +594,51 @@ MVPの簡易ランキング:
 https://claude.ai/chat/...
 ```
 
-## 7.12 技術スタック候補
+## 7.12 技術スタック決定
 
 ### デスクトップアプリ
 
-候補:
-
-- Tauri + TypeScript + Rust
-- Electron + TypeScript
-- SwiftUI for macOS
-- .NET MAUI
-- Python + PySide
-
-推奨:
+採用する構成:
 
 ```text
 Tauri + TypeScript + Rust + SQLite
 ```
 
-理由:
+役割分担:
+
+- Rust: ブラウザ履歴DBの読み取り、一時コピー、URL分類、SQLite/FTS、検索API、Native Messaging host候補。
+- TypeScript: Tauriフロントエンド、検索UI、設定UI、ブラウザ拡張機能。
+- SQL: SQLiteスキーマ、migration、FTS定義。
+
+この方針では、最初のPoCをRust CLIとして作り、その後に同じRustロジックをTauriアプリから呼び出す。
+
+候補として比較した構成:
+
+- Tauri + TypeScript + Rust
+- Electron + TypeScript
+- Flutter + Dart
+- SwiftUI for macOS
+- .NET MAUI
+- Python + PySide
+
+採用理由:
 
 - Electronより軽量。
 - ローカルファイルアクセスとSQLiteとの相性がよい。
 - UIをWeb技術で実装できる。
 - クロスプラットフォーム展開しやすい。
 - 将来的なNative Messaging host実装にも向いている。
+- Rust CLIで作った履歴スキャン、DB、検索ロジックをデスクトップアプリに再利用しやすい。
+- ブラウザ履歴DB、ローカルDB、OS権限など、MVPの難所がUIではなくローカル処理側にある。
+- TypeScriptをTauri UIとブラウザ拡張機能で共通利用できる。
+
+採用しない候補の判断:
+
+- Electron + TypeScript: 実装速度は高いが、Chromium/Node.js同梱により常駐検索アプリとしては重くなりやすい。
+- Flutter + Dart: UI品質は高いが、履歴DB読み取り、Native Messaging、OS固有処理ではplatform channelや補助バイナリが必要になりやすい。採用する場合もFlutter UI + Rust coreが現実的だが、構成が複雑になる。
+- SwiftUI for macOS: macOS限定であれば有力だが、Windows/Linux対応や拡張機能連携を考えると初期方針に合わない。
+- .NET MAUI: クロスプラットフォーム対応は可能だが、このプロジェクトのTypeScript拡張機能やRust系ローカル処理との接続メリットが小さい。
+- Python + PySide: PoCは速いが、配布、署名、常駐アプリ、Native Messaging hostとしての扱いで後から負債化しやすい。
 
 ### DB / 検索
 
@@ -658,8 +678,39 @@ Manifest V3 + TypeScript
 
 ## 8. TODO
 
+## 8.0 直近の作業ボード
+
+現在はRust CLI PoCを進行中。
+
+実装済み:
+
+- [x] Cargo workspaceを作成する。
+- [x] `ai-chat-history-core` crateを作成する。
+- [x] `ai-chat-history` CLI crateを作成する。
+- [x] URL分類器を作る。
+- [x] Chrome / Edge / Brave / ArcのmacOSプロファイル検出処理を作る。
+- [x] Chromium系History DBを一時コピーして読む処理を作る。
+- [x] SQLiteスキーマ、FTS、upsert、検索処理の初期実装を作る。
+- [x] `ai-chat-history scan` コマンドを作る。
+- [x] `ai-chat-history search "検索語"` コマンドを作る。
+- [x] ビルド生成物とローカルDBを除外する `.gitignore` を作る。
+
+未検証・次にやる:
+
+- [x] Rust toolchainを導入する。
+- [x] `cargo fmt` を実行する。
+- [x] `cargo test` を実行する。
+- [x] `cargo check` を実行する。
+- [x] 実際のChrome History DBで `ai-chat-history scan` を実行する。
+- [x] 実履歴で `ai-chat-history search "検索語"` を実行して基本動作を確認する。
+- [ ] FTS5だけでは弱い日本語検索ケースを洗い出す。
+- [ ] 必要ならLIKE fallback、trigram tokenizer、日本語tokenizerの優先順位を決める。
+
 ## 8.1 Phase 0: 調査・検証
 
+- [x] Rust CLIプロジェクトを先に作る方針でリポジトリ構成を決める。
+- [x] RustからSQLite FTS5を使うライブラリ候補を確認する。
+- [x] RustでChrome History DBを一時コピーして読めるか検証する。
 - [ ] ChromeのHistory DBパスとスキーマを確認する。
 - [ ] EdgeのHistory DBパスとスキーマを確認する。
 - [ ] BraveのHistory DBパスとスキーマを確認する。
@@ -674,21 +725,34 @@ Manifest V3 + TypeScript
 - [ ] 日本語検索のためにtrigram tokenizer等が必要か検証する。
 - [ ] macOS / Windows / Linuxで履歴DB読み取り権限を確認する。
 - [ ] Tauriで履歴DBを安全に読み取れるか検証する。
+- [ ] Tauri commandでRustの検索APIをTypeScript UIから呼べることを確認する。
+- [ ] Flutter採用時に必要になるplatform channel範囲を整理し、Tauri採用判断の根拠として残す。
 
-## 8.2 Phase 1: MVP デスクトップアプリ
+## 8.2 Phase 1: Rust CLI PoC
 
-- [ ] プロジェクト雛形を作成する。
-- [ ] SQLiteスキーマを作成する。
-- [ ] DB migration機構を作る。
-- [ ] ブラウザプロファイル検出処理を作る。
-- [ ] Chromium系History DB読み取り処理を作る。
-- [ ] DBを直接読まず、一時コピーして読む処理を作る。
-- [ ] URL分類器を作る。
-- [ ] 会話ID抽出処理を作る。
-- [ ] URL正規化処理を作る。
-- [ ] conversationsテーブルへupsertする。
-- [ ] FTSインデックスを作る。
-- [ ] 検索APIを作る。
+- [x] Rust CLIのプロジェクト雛形を作成する。
+- [x] `ai-chat-history scan` コマンドを作る。
+- [x] `ai-chat-history search "検索語"` コマンドを作る。
+- [x] SQLiteスキーマを作成する。
+- [x] DB migration機構を作る。
+- [x] ブラウザプロファイル検出処理を作る。
+- [x] Chromium系History DB読み取り処理を作る。
+- [x] DBを直接読まず、一時コピーして読む処理を作る。
+- [x] URL分類器を作る。
+- [x] 会話ID抽出処理を作る。
+- [x] URL正規化処理を作る。
+- [x] conversationsテーブルへupsertする。
+- [x] FTSインデックスを作る。
+- [x] CLIからタイトル/URL検索できるようにする。
+- [ ] 日本語タイトル検索の実用性を実履歴で確認する。
+- [ ] CLI PoCの結果をもとにUI化する価値を判断する。
+
+## 8.3 Phase 2: Tauri MVP デスクトップアプリ
+
+- [ ] Tauri + TypeScriptのプロジェクト雛形を作成する。
+- [ ] Rust CLIで作ったスキャン/検索ロジックをTauriから再利用できる構成にする。
+- [ ] Tauri commandとして検索APIを公開する。
+- [ ] Tauri commandとしてインデックス再構築APIを公開する。
 - [ ] 検索UIを作る。
 - [ ] 検索結果からURLを開く処理を作る。
 - [ ] サービス別フィルタを作る。
@@ -699,7 +763,7 @@ Manifest V3 + TypeScript
 - [ ] ローカルDB削除機能を作る。
 - [ ] READMEとセットアップ手順を書く。
 
-## 8.3 Phase 2: 本文検索用ブラウザ拡張
+## 8.4 Phase 3: 本文検索用ブラウザ拡張
 
 - [ ] Manifest V3の雛形を作る。
 - [ ] host_permissionsを対象AIサービスだけに限定する。
@@ -723,7 +787,7 @@ Manifest V3 + TypeScript
 - [ ] 検索結果snippetを生成する。
 - [ ] 本文取得済み/未取得の表示を作る。
 
-## 8.4 Phase 3: 品質改善
+## 8.5 Phase 4: 品質改善
 
 - [ ] 重複会話の統合ロジックを改善する。
 - [ ] 同じ会話のタイトル変更に追従する。
@@ -741,7 +805,7 @@ Manifest V3 + TypeScript
 - [ ] グローバルショートカットを実装する。
 - [ ] メニューバー/タスクトレイ常駐を実装する。
 
-## 8.5 Phase 4: 配布・運用
+## 8.6 Phase 5: 配布・運用
 
 - [ ] macOSビルドを作る。
 - [ ] Windowsビルドを作る。
@@ -863,16 +927,16 @@ MVP完了条件:
 
 ```text
 Milestone 1:
-  Chrome履歴からChatGPT会話タイトルだけを抽出できるCLI
+  Rust CLIでChrome履歴からChatGPT会話タイトルだけを抽出できる
 
 Milestone 2:
-  Chrome / Edge / Brave / Arcの履歴を横断できるCLI
+  Rust CLIでChrome / Edge / Brave / Arcの履歴を横断できる
 
 Milestone 3:
-  SQLite保存とタイトル検索
+  Rust CLIでSQLite保存とタイトル検索
 
 Milestone 4:
-  デスクトップ検索UI
+  Tauri + TypeScriptでデスクトップ検索UI
 
 Milestone 5:
   サービス別・ブラウザ別フィルタ
@@ -919,13 +983,16 @@ Output:
   https://claude.ai/chat/...
 ```
 
-このPoCで価値が確認できたら、Tauri等でUI化する。
+このPoCで価値が確認できたら、TauriでUI化する。
 
 ## 13. 判断メモ
 
-現時点の推奨判断:
+現時点の決定事項:
 
 - 本体はデスクトップアプリにする。
+- 技術スタックはTauri + TypeScript + Rust + SQLiteにする。
+- 最初はTauri UIではなくRust CLIで履歴読み取りと検索の価値を検証する。
+- Rustで作ったスキャン、DB、検索ロジックをTauriから再利用する。
 - MVPはタイトル検索だけにする。
 - ブラウザ履歴DBをローカルで読む。
 - DBはSQLiteにする。
@@ -935,6 +1002,14 @@ Output:
 - 過去全会話の自動取得は避ける。
 - 拡張機能は対象AIサービスのドメインだけに限定する。
 - 本文保存はオプトインにする。
+
+決定の背景:
+
+- このアプリの主要リスクはUIではなく、ブラウザ履歴DBの安全な読み取り、SQLite/FTS、日本語検索、OS権限、拡張機能とのローカル通信にある。
+- Rustはこれらのローカル処理を単体CLIとして検証しやすく、後でTauriのバックエンドとして再利用できる。
+- TauriはOS標準WebViewとRustバックエンドを組み合わせるため、Electronより軽量なデスクトップアプリにしやすい。
+- TypeScriptはTauriフロントエンドとブラウザ拡張機能の両方で使えるため、UIと拡張側の開発効率が高い。
+- FlutterはUI面では有力だが、このプロジェクトではOS固有処理やNative Messagingとの接続が重要であり、Rust/Tauriの方が構成が単純になる。
 
 ## 14. 未決定事項
 
@@ -952,9 +1027,10 @@ Output:
 
 最初に実行するべき作業は以下。
 
-1. macOS上のChrome History DBから、ChatGPT / Claude / GeminiのURLとtitleを抽出するCLIを作る。
-2. 同じ処理をEdge / Brave / Arcに広げる。
-3. SQLiteに保存して検索できるようにする。
-4. 実際の自分の履歴で、タイトル検索だけでどの程度有用か評価する。
-5. 有用性が確認できたら、Tauriで検索UIを作る。
-6. その後、本文検索のPoCとしてChatGPTページだけを対象にした拡張機能を作る。
+1. Rust CLIプロジェクトを作る。
+2. macOS上のChrome History DBから、ChatGPT / Claude / GeminiのURLとtitleを抽出する。
+3. 同じ処理をEdge / Brave / Arcに広げる。
+4. SQLiteに保存して `ai-chat-history search "検索語"` で検索できるようにする。
+5. 実際の自分の履歴で、タイトル検索だけでどの程度有用か評価する。
+6. 有用性が確認できたら、Rustロジックを再利用してTauri検索UIを作る。
+7. その後、本文検索のPoCとしてChatGPTページだけを対象にしたTypeScript拡張機能を作る。

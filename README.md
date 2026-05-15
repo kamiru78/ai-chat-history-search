@@ -1,0 +1,55 @@
+# AI Chat History Search
+
+ChatGPT、Claude、Gemini のブラウザ履歴をローカルで読み取り、横断検索するためのデスクトップアプリPoCです。
+
+現在はTauri UIに進む前段階として、Rust CLIで履歴スキャン、SQLite保存、タイトル/URL検索を検証します。
+
+## 現在の構成
+
+```text
+crates/
+  ai-chat-history-core/  # 履歴スキャン、URL分類、SQLite/FTS、検索
+  ai-chat-history-cli/   # scan/search CLI
+```
+
+## 前提
+
+Rust toolchain が必要です。
+
+```text
+cargo --version
+rustc --version
+```
+
+## 使い方
+
+ブラウザ履歴から対象AIチャットのURLとタイトルを取り込みます。
+
+```sh
+cargo run -p ai-chat-history -- scan
+```
+
+検索します。
+
+```sh
+cargo run -p ai-chat-history -- search "OAuth"
+```
+
+デフォルトのDB保存先は次の通りです。
+
+```text
+~/Library/Application Support/ai-chat-history-search/history.sqlite3
+```
+
+検証用にDBパスを指定する場合:
+
+```sh
+cargo run -p ai-chat-history -- --database ./.ai-chat-history/history.sqlite3 scan
+cargo run -p ai-chat-history -- --database ./.ai-chat-history/history.sqlite3 search "契約書"
+```
+
+## 次にやること
+
+- 日本語検索品質を実履歴で確認する
+- Firefox / Safariの履歴DB調査を進める
+- Tauri UIからRust検索APIを呼ぶPoCを作る

@@ -1,0 +1,17 @@
+[workspace]
+members = [
+  "crates/ai-chat-history-cli",
+  "crates/ai-chat-history-core",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/kamiru78/ai-chat-history-search"
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+rusqlite = { version = "0.39", features = ["chrono"] }

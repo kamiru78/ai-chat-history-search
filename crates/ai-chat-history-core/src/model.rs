@@ -1,0 +1,28 @@
+use chrono::{DateTime, Utc};
+
+use crate::service::Service;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationRecord {
+    pub id: String,
+    pub service: Service,
+    pub conversation_id: Option<String>,
+    pub title: String,
+    pub url: String,
+    pub canonical_url: String,
+    pub browser: String,
+    pub profile: String,
+    pub visited_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    pub id: String,
+    pub service: Service,
+    pub title: String,
+    pub url: String,
+    pub browser: String,
+    pub profile: String,
+    pub last_seen_at: DateTime<Utc>,
+    pub has_body: bool,
+}
