@@ -7,9 +7,9 @@ repository.workspace = true
 build = "build.rs"
 
 [build-dependencies]
-tauri-build = { version = "2" }
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 ai-chat-history-core = { path = "../../../crates/ai-chat-history-core" }
 serde.workspace = true
-tauri = { version = "2" }
+tauri = { version = "2", features = [] }
