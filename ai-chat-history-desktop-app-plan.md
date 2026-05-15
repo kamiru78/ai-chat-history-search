@@ -733,6 +733,8 @@ Manifest V3 + TypeScript
 - [x] 検索語のハイライト表示を追加する。
 - [x] 検索欄へ移動するキーボード操作を追加する。
 - [x] タスクトレイ常駐と表示/終了メニューを追加する。
+- [x] Tauri global shortcut pluginを追加し、Cmd/Ctrl+Shift+Kでメインウィンドウを表示する。
+- [x] macOS `.app` バンドルを生成できるようにする。
 - [x] `npm run build` でフロントエンドを検証する。
 - [x] `cargo check -p ai-chat-history-desktop` でTauri command境界を検証する。
 
@@ -806,12 +808,12 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] 日本語検索品質を改善する。
 - [x] 検索ハイライトを実装する。
 - [x] キーボード操作を改善する。
-- [ ] グローバルショートカットを実装する。Tauri global shortcut plugin 追加が必要。
+- [x] グローバルショートカットを実装する。
 - [x] メニューバー/タスクトレイ常駐を実装する。
 
 ## 8.5 Phase 4: 配布・運用
 
-- [ ] macOSビルドを作る。
+- [x] macOSビルドを作る。
 - [ ] Windowsビルドを作る。
 - [ ] Linuxビルドを作る。
 - [ ] macOS notarizationを設定する。

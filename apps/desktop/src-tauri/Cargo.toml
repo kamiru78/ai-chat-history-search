@@ -13,3 +13,4 @@ tauri-build = { version = "2", features = [] }
 ai-chat-history-core = { path = "../../../crates/ai-chat-history-core" }
 serde.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"

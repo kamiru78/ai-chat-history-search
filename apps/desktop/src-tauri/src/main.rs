@@ -13,6 +13,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Manager,
 };
+use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 const MENU_SHOW: &str = "show";
 const MENU_QUIT: &str = "quit";
@@ -302,6 +303,7 @@ fn run_open_command<const N: usize>(program: &str, args: [&str; N]) -> Result<()
 
 fn main() {
     tauri::Builder::default()
+        .plugin(global_shortcut_plugin())
         .setup(|app| {
             setup_tray(app)?;
             Ok(())
@@ -318,6 +320,35 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("failed to run desktop app");
+}
+
+fn global_shortcut_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_plugin_global_shortcut::Builder::new()
+        .with_shortcut(show_window_shortcut())
+        .expect("failed to create global shortcut")
+        .with_handler(|app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                show_main_window(app);
+            }
+        })
+        .build()
+}
+
+fn show_window_shortcut() -> Shortcut {
+    Shortcut::new(
+        Some(command_or_control_modifier() | Modifiers::SHIFT),
+        Code::KeyK,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn command_or_control_modifier() -> Modifiers {
+    Modifiers::SUPER
+}
+
+#[cfg(not(target_os = "macos"))]
+fn command_or_control_modifier() -> Modifiers {
+    Modifiers::CONTROL
 }
 
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
@@ -405,6 +436,12 @@ mod tests {
         assert_eq!(validate_retention_days(30).unwrap(), 30);
         assert!(validate_retention_days(0).is_err());
         assert!(validate_retention_days(-1).is_err());
+    }
+
+    #[test]
+    fn show_window_shortcut_uses_shift_and_command_or_control_k() {
+        assert!(show_window_shortcut()
+            .matches(command_or_control_modifier() | Modifiers::SHIFT, Code::KeyK));
     }
 
     #[test]
