@@ -82,6 +82,7 @@ type IndexStatus = {
   services: IndexBucket[];
   browsers: IndexBucket[];
   profiles: IndexBucket[];
+  capture_sources: IndexBucket[];
   last_seen_at: string | null;
   updated_at: string | null;
 };
@@ -97,6 +98,14 @@ const serviceLabel: Record<Service, string> = {
   chatgpt: "ChatGPT",
   claude: "Claude",
   gemini: "Gemini",
+};
+const sourceLabel: Record<string, string> = {
+  browser_history: "ブラウザ履歴",
+  official_export: "公式エクスポート",
+  browser_extension: "ブラウザ拡張",
+  browser_trace: "Browser Trace",
+  admin_export: "管理者エクスポート",
+  app_local_data: "アプリローカル",
 };
 const retentionDaysStorageKey = "ai-chat-history.retentionDays";
 
@@ -599,6 +608,10 @@ function App() {
               <span>プロファイル</span>
               <div className="bucket-list">{renderBuckets(indexStatus.profiles)}</div>
             </div>
+            <div>
+              <span>取得元</span>
+              <div className="bucket-list">{renderBuckets(indexStatus.capture_sources)}</div>
+            </div>
           </div>
           <div className="index-foot">
             <span>更新 {formatDateOrDash(indexStatus.updated_at)}</span>
@@ -668,7 +681,7 @@ function renderBuckets(buckets: IndexBucket[]) {
 }
 
 function bucketLabel(label: string) {
-  return serviceLabel[label as Service] ?? label;
+  return serviceLabel[label as Service] ?? sourceLabel[label] ?? label;
 }
 
 function renderHighlightedText(text: string, query: string) {

@@ -48,6 +48,7 @@ pub struct IndexStatus {
     pub services: Vec<IndexBucket>,
     pub browsers: Vec<IndexBucket>,
     pub profiles: Vec<IndexBucket>,
+    pub capture_sources: Vec<IndexBucket>,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
 }

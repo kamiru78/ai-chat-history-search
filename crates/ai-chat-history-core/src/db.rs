@@ -13,6 +13,10 @@ use crate::model::{
 };
 use crate::service::Service;
 
+const SOURCE_BROWSER_HISTORY: &str = "browser_history";
+const SOURCE_OFFICIAL_EXPORT: &str = "official_export";
+const CAPTURE_STATUS_ACTIVE: &str = "active";
+
 #[derive(Debug, Clone, Default)]
 struct OfficialMessageImportResult {
     inserted: usize,
@@ -93,9 +97,10 @@ impl ConversationStore {
     }
 
     pub fn delete_official_export_bodies(&self) -> Result<OfficialImportBodyDeleteResult> {
-        let messages_deleted = self
-            .connection
-            .execute("DELETE FROM messages WHERE source = 'official_export'", [])?;
+        let messages_deleted = self.connection.execute(
+            "DELETE FROM messages WHERE source = ?1",
+            [SOURCE_OFFICIAL_EXPORT],
+        )?;
         let conversations_updated = self.connection.execute(
             r#"
             UPDATE conversations
@@ -182,6 +187,12 @@ impl ConversationStore {
             )?,
             browsers: visit_bucket_rows(&self.connection, "browser")?,
             profiles: visit_bucket_rows(&self.connection, "profile")?,
+            capture_sources: bucket_rows(
+                &self.connection,
+                "source_type",
+                "capture_sources",
+                "trim(source_type) <> ''",
+            )?,
             last_seen_at: max_datetime(&self.connection, "conversations", "last_seen_at")?,
             updated_at: max_datetime(&self.connection, "conversations", "updated_at")?,
         })
@@ -286,6 +297,55 @@ impl ConversationStore {
 
             CREATE INDEX IF NOT EXISTS messages_conversation_source_idx
               ON messages(conversation_id, source);
+
+            CREATE TABLE IF NOT EXISTS capture_sources (
+              id TEXT PRIMARY KEY,
+              source_type TEXT NOT NULL,
+              service TEXT NOT NULL,
+              account_label TEXT,
+              workspace_label TEXT,
+              permission_scope TEXT,
+              last_captured_at TEXT,
+              status TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS capture_sources_source_type_idx
+              ON capture_sources(source_type);
+
+            INSERT INTO capture_sources (
+              id, source_type, service, account_label, workspace_label,
+              permission_scope, last_captured_at, status, created_at, updated_at
+            )
+            SELECT
+              v.source || ':' || c.service || ':' ||
+                replace(COALESCE(NULLIF(v.browser, ''), 'default'), ':', '_') || ':' ||
+                replace(COALESCE(NULLIF(v.profile, ''), 'default'), ':', '_') AS id,
+              v.source AS source_type,
+              c.service AS service,
+              v.browser AS account_label,
+              v.profile AS workspace_label,
+              CASE v.source
+                WHEN 'browser_history' THEN 'local_browser_history'
+                WHEN 'official_export' THEN 'user_file_import'
+                ELSE v.source
+              END AS permission_scope,
+              MAX(v.visited_at) AS last_captured_at,
+              'active' AS status,
+              MIN(c.created_at) AS created_at,
+              strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS updated_at
+              FROM conversation_visits v
+              JOIN conversations c ON c.id = v.conversation_id
+             WHERE trim(v.source) <> ''
+             GROUP BY v.source, c.service, v.browser, v.profile
+            ON CONFLICT(id) DO UPDATE SET
+              last_captured_at = CASE
+                WHEN excluded.last_captured_at > capture_sources.last_captured_at
+                THEN excluded.last_captured_at
+                ELSE capture_sources.last_captured_at
+              END,
+              updated_at = excluded.updated_at;
 
             CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts USING fts5(
               title,
@@ -624,8 +684,87 @@ fn placeholders(count: usize) -> String {
     (0..count).map(|_| "?").collect::<Vec<_>>().join(", ")
 }
 
+fn capture_source_id(
+    source_type: &str,
+    service: Service,
+    account_label: &str,
+    workspace_label: &str,
+) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        source_type,
+        service.as_str(),
+        capture_source_id_part(account_label),
+        capture_source_id_part(workspace_label)
+    )
+}
+
+fn capture_source_id_part(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "default".to_owned()
+    } else {
+        trimmed.replace(':', "_")
+    }
+}
+
+fn upsert_capture_source_on(
+    connection: &Connection,
+    source_type: &str,
+    service: Service,
+    account_label: &str,
+    workspace_label: &str,
+    permission_scope: &str,
+    captured_at: DateTime<Utc>,
+) -> Result<()> {
+    let now = Utc::now();
+
+    connection.execute(
+        r#"
+        INSERT INTO capture_sources (
+          id, source_type, service, account_label, workspace_label,
+          permission_scope, last_captured_at, status, created_at, updated_at
+        ) VALUES (
+          ?1, ?2, ?3, ?4, ?5,
+          ?6, ?7, ?8, ?9, ?9
+        )
+        ON CONFLICT(id) DO UPDATE SET
+          last_captured_at = CASE
+            WHEN excluded.last_captured_at > capture_sources.last_captured_at
+            THEN excluded.last_captured_at
+            ELSE capture_sources.last_captured_at
+          END,
+          status = excluded.status,
+          updated_at = excluded.updated_at
+        "#,
+        params![
+            capture_source_id(source_type, service, account_label, workspace_label),
+            source_type,
+            service.as_str(),
+            account_label,
+            workspace_label,
+            permission_scope,
+            captured_at,
+            CAPTURE_STATUS_ACTIVE,
+            now,
+        ],
+    )?;
+
+    Ok(())
+}
+
 fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) -> Result<()> {
     let now = Utc::now();
+
+    upsert_capture_source_on(
+        connection,
+        SOURCE_BROWSER_HISTORY,
+        record.service,
+        &record.browser,
+        &record.profile,
+        "local_browser_history",
+        record.visited_at,
+    )?;
 
     connection.execute(
         r#"
@@ -692,7 +831,7 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
         INSERT INTO conversation_visits (
           id, conversation_id, browser, profile, visited_at, source
         ) VALUES (
-          ?1, ?2, ?3, ?4, ?5, 'browser_history'
+          ?1, ?2, ?3, ?4, ?5, ?6
         )
         ON CONFLICT(id) DO NOTHING
         "#,
@@ -708,6 +847,7 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
             &record.browser,
             &record.profile,
             record.visited_at,
+            SOURCE_BROWSER_HISTORY,
         ],
     )?;
 
@@ -731,6 +871,16 @@ fn upsert_official_conversation_on(
     let has_body = !conversation.messages.is_empty();
     let browser = "Official export";
     let profile = conversation.service.display_name();
+
+    upsert_capture_source_on(
+        connection,
+        SOURCE_OFFICIAL_EXPORT,
+        conversation.service,
+        browser,
+        profile,
+        "user_file_import",
+        conversation.exported_at,
+    )?;
 
     connection.execute(
         r#"
@@ -804,7 +954,7 @@ fn upsert_official_conversation_on(
         INSERT INTO conversation_visits (
           id, conversation_id, browser, profile, visited_at, source
         ) VALUES (
-          ?1, ?2, ?3, ?4, ?5, 'official_export'
+          ?1, ?2, ?3, ?4, ?5, ?6
         )
         ON CONFLICT(id) DO UPDATE SET
           visited_at = excluded.visited_at
@@ -815,6 +965,7 @@ fn upsert_official_conversation_on(
             browser,
             profile,
             conversation.exported_at,
+            SOURCE_OFFICIAL_EXPORT,
         ],
     )?;
 
@@ -826,8 +977,8 @@ fn upsert_official_messages_on(
     conversation: &OfficialImportConversation,
 ) -> Result<OfficialMessageImportResult> {
     let replaced = connection.execute(
-        "DELETE FROM messages WHERE conversation_id = ?1 AND source = 'official_export'",
-        params![&conversation.id],
+        "DELETE FROM messages WHERE conversation_id = ?1 AND source = ?2",
+        params![&conversation.id, SOURCE_OFFICIAL_EXPORT],
     )?;
 
     let now = Utc::now();
@@ -846,7 +997,7 @@ fn upsert_official_messages_on(
               source, captured_at, updated_at
             ) VALUES (
               ?1, ?2, ?3, ?4, ?5, ?6,
-              'official_export', ?7, ?8
+              ?7, ?8, ?9
             )
             ON CONFLICT(id) DO UPDATE SET
               role = excluded.role,
@@ -865,6 +1016,7 @@ fn upsert_official_messages_on(
                 &message.role,
                 message.message_index as i64,
                 text,
+                SOURCE_OFFICIAL_EXPORT,
                 message.created_at.unwrap_or(conversation.exported_at),
                 now,
             ],
@@ -1163,6 +1315,116 @@ mod tests {
     }
 
     #[test]
+    fn browser_history_upsert_registers_capture_source() -> Result<()> {
+        let db = TempDb::new("browser-history-capture-source");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.upsert_conversation(&conversation_at(
+            "chatgpt:capture-source",
+            Service::ChatGpt,
+            "取得元を記録する会話",
+            "https://chatgpt.com/c/capture-source",
+            "Chrome",
+            "Default",
+            Utc.with_ymd_and_hms(2026, 5, 15, 12, 0, 0).unwrap(),
+        ))?;
+
+        let status = store.index_status()?;
+
+        assert_eq!(status.capture_sources.len(), 1);
+        assert_eq!(status.capture_sources[0].label, SOURCE_BROWSER_HISTORY);
+        assert_eq!(status.capture_sources[0].count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_backfills_capture_sources_from_existing_visits() -> Result<()> {
+        let db = TempDb::new("capture-source-backfill");
+        let connection = Connection::open(db.path())?;
+        let visited_at = Utc.with_ymd_and_hms(2026, 5, 15, 12, 0, 0).unwrap();
+
+        connection.execute_batch(
+            r#"
+            CREATE TABLE conversations (
+              id TEXT PRIMARY KEY,
+              service TEXT NOT NULL,
+              conversation_id TEXT,
+              title TEXT NOT NULL DEFAULT '',
+              url TEXT NOT NULL,
+              canonical_url TEXT NOT NULL,
+              browser TEXT NOT NULL,
+              profile TEXT NOT NULL,
+              first_seen_at TEXT NOT NULL,
+              last_seen_at TEXT NOT NULL,
+              body_captured_at TEXT,
+              has_body INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE conversation_visits (
+              id TEXT PRIMARY KEY,
+              conversation_id TEXT NOT NULL,
+              browser TEXT NOT NULL,
+              profile TEXT NOT NULL,
+              visited_at TEXT NOT NULL,
+              source TEXT NOT NULL,
+              FOREIGN KEY (conversation_id) REFERENCES conversations(id)
+            );
+            "#,
+        )?;
+        connection.execute(
+            r#"
+            INSERT INTO conversations (
+              id, service, conversation_id, title, url, canonical_url,
+              browser, profile, first_seen_at, last_seen_at, has_body,
+              created_at, updated_at
+            ) VALUES (
+              ?1, ?2, ?3, ?4, ?5, ?6,
+              ?7, ?8, ?9, ?9, 0,
+              ?9, ?9
+            )
+            "#,
+            rusqlite::params![
+                "chatgpt:legacy",
+                Service::ChatGpt.as_str(),
+                "legacy",
+                "既存DBの会話",
+                "https://chatgpt.com/c/legacy",
+                "https://chatgpt.com/c/legacy",
+                "Chrome",
+                "Default",
+                visited_at,
+            ],
+        )?;
+        connection.execute(
+            r#"
+            INSERT INTO conversation_visits (
+              id, conversation_id, browser, profile, visited_at, source
+            ) VALUES (
+              ?1, ?2, ?3, ?4, ?5, ?6
+            )
+            "#,
+            rusqlite::params![
+                "legacy-visit",
+                "chatgpt:legacy",
+                "Chrome",
+                "Default",
+                visited_at,
+                SOURCE_BROWSER_HISTORY,
+            ],
+        )?;
+        drop(connection);
+
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        let status = store.index_status()?;
+
+        assert_eq!(status.capture_sources.len(), 1);
+        assert_eq!(status.capture_sources[0].label, SOURCE_BROWSER_HISTORY);
+        assert_eq!(status.capture_sources[0].count, 1);
+        Ok(())
+    }
+
+    #[test]
     fn upsert_updates_title_from_newer_visit_for_same_conversation() -> Result<()> {
         let db = TempDb::new("title-update");
         let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
@@ -1303,6 +1565,8 @@ mod tests {
         assert_eq!(status.body_count, 1);
         assert_eq!(status.visit_count, 1);
         assert_eq!(status.browsers[0].label, "Official export");
+        assert_eq!(status.capture_sources[0].label, SOURCE_OFFICIAL_EXPORT);
+        assert_eq!(status.capture_sources[0].count, 1);
         Ok(())
     }
 
