@@ -72,6 +72,7 @@ select {
 }
 
 .maintenance-row button,
+.maintenance-row input,
 .maintenance-row select {
   height: 32px;
   border: 1px solid #c9ced6;
@@ -94,12 +95,22 @@ select {
   min-width: 92px;
 }
 
+.maintenance-row input {
+  width: min(280px, 48vw);
+  min-width: 180px;
+}
+
+.export-path-control {
+  min-width: min(420px, 100%);
+}
+
 .maintenance-row button.danger-button {
   border-color: #c74a2c;
   color: #9f3218;
 }
 
 .maintenance-row button:disabled,
+.maintenance-row input:disabled,
 .maintenance-row select:disabled {
   opacity: 0.55;
 }

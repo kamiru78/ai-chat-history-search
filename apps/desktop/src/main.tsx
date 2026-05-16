@@ -43,6 +43,13 @@ type RetentionCleanupResponse = {
   visits_deleted: number;
 };
 
+type OfficialImportResponse = {
+  database_path: string;
+  files_processed: number;
+  conversations_imported: number;
+  messages_imported: number;
+};
+
 type IndexBucket = {
   label: string;
   count: number;
@@ -88,6 +95,7 @@ function App() {
   const [retentionDays, setRetentionDays] = useState(
     () => window.localStorage.getItem(retentionDaysStorageKey) ?? "0",
   );
+  const [officialExportPath, setOfficialExportPath] = useState("");
 
   useEffect(() => {
     void refreshMetadata();
@@ -254,6 +262,34 @@ function App() {
     }
   }
 
+  async function importOfficialExport() {
+    const path = officialExportPath.trim();
+    if (!path) {
+      setStatus("公式エクスポートのzipまたはJSONファイルパスを入力してください");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<OfficialImportResponse>("import_official_export", { path });
+      await refreshMetadata();
+      if (query.trim()) {
+        await search(query);
+      }
+      setStatus(
+        `公式エクスポートを取り込みました（ファイル${formatNumber(
+          response.files_processed,
+        )}件、会話${formatNumber(response.conversations_imported)}件、本文${formatNumber(
+          response.messages_imported,
+        )}件）`,
+      );
+    } catch (error) {
+      recordError("公式エクスポート取り込み", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   async function refreshMetadata() {
     await Promise.all([loadFilterOptions(), loadIndexStatus()]);
   }
@@ -381,6 +417,18 @@ function App() {
           </label>
           <button type="button" disabled={isBusy} onClick={applyRetention}>
             適用
+          </button>
+          <label className="export-path-control">
+            公式エクスポート
+            <input
+              value={officialExportPath}
+              onChange={(event) => setOfficialExportPath(event.target.value)}
+              disabled={isBusy}
+              placeholder="~/Downloads/export.zip"
+            />
+          </label>
+          <button type="button" disabled={isBusy} onClick={importOfficialExport}>
+            取り込み
           </button>
           <button className="danger-button" type="button" disabled={isBusy} onClick={deleteDatabase}>
             DB削除

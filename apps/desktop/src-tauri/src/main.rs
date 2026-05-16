@@ -1,6 +1,7 @@
 use ai_chat_history_core::{
-    default_database_path, scan_browser_history, ConnectionOptions, ConversationStore, IndexStatus,
-    RetentionCleanupResult, ScanOptions, SearchFilters, SearchResult, Service,
+    default_database_path, import_official_export_file, scan_browser_history, ConnectionOptions,
+    ConversationStore, IndexStatus, OfficialImportSummary, RetentionCleanupResult, ScanOptions,
+    SearchFilters, SearchResult, Service,
 };
 use serde::Serialize;
 use std::{
@@ -55,6 +56,13 @@ struct RetentionCleanupResponse {
     database_path: String,
     #[serde(flatten)]
     result: RetentionCleanupResult,
+}
+
+#[derive(Debug, Serialize)]
+struct OfficialImportResponse {
+    database_path: String,
+    #[serde(flatten)]
+    summary: OfficialImportSummary,
 }
 
 #[tauri::command]
@@ -175,6 +183,30 @@ fn apply_retention(days: i64) -> Result<RetentionCleanupResponse, String> {
     })
 }
 
+#[tauri::command]
+fn import_official_export(path: String) -> Result<OfficialImportResponse, String> {
+    let import_path = expand_user_path(path.trim())?;
+    if !import_path.is_file() {
+        return Err(format!(
+            "export file does not exist: {}",
+            import_path.display()
+        ));
+    }
+
+    let database_path = default_database_path();
+    let mut store = ConversationStore::open(&ConnectionOptions {
+        path: database_path.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    let summary =
+        import_official_export_file(&mut store, &import_path).map_err(|error| error.to_string())?;
+
+    Ok(OfficialImportResponse {
+        database_path: database_path.display().to_string(),
+        summary,
+    })
+}
+
 fn validate_retention_days(days: i64) -> Result<i64, String> {
     if days < 1 {
         Err("retention days must be greater than zero".to_owned())
@@ -194,6 +226,20 @@ fn open_store() -> Result<ConversationStore, String> {
         path: default_database_path(),
     })
     .map_err(|error| error.to_string())
+}
+
+fn expand_user_path(path: &str) -> Result<PathBuf, String> {
+    if path.is_empty() {
+        return Err("export file path is empty".to_owned());
+    }
+
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return Ok(PathBuf::from(home).join(rest));
+        }
+    }
+
+    Ok(PathBuf::from(path))
 }
 
 fn parse_services(values: Vec<String>) -> Result<Vec<Service>, String> {
@@ -316,6 +362,7 @@ fn main() {
             delete_local_database,
             optimize_local_database,
             apply_retention,
+            import_official_export,
             open_conversation_url
         ])
         .run(tauri::generate_context!())
@@ -436,6 +483,15 @@ mod tests {
         assert_eq!(validate_retention_days(30).unwrap(), 30);
         assert!(validate_retention_days(0).is_err());
         assert!(validate_retention_days(-1).is_err());
+    }
+
+    #[test]
+    fn expand_user_path_rejects_empty_path_and_keeps_absolute_path() {
+        assert!(expand_user_path("").is_err());
+        assert_eq!(
+            expand_user_path("/tmp/export.zip").unwrap(),
+            PathBuf::from("/tmp/export.zip")
+        );
     }
 
     #[test]

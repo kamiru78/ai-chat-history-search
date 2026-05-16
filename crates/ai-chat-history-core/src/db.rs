@@ -7,8 +7,8 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::model::{
-    ConversationRecord, IndexBucket, IndexStatus, RetentionCleanupResult, SearchFilters,
-    SearchResult,
+    ConversationRecord, IndexBucket, IndexStatus, OfficialImportConversation,
+    OfficialImportSummary, RetentionCleanupResult, SearchFilters, SearchResult,
 };
 use crate::service::Service;
 
@@ -50,6 +50,26 @@ impl ConversationStore {
         Ok(records.len())
     }
 
+    pub fn import_official_conversations(
+        &mut self,
+        conversations: &[OfficialImportConversation],
+    ) -> Result<OfficialImportSummary> {
+        let transaction = self.connection.transaction()?;
+        let mut messages_imported = 0;
+
+        for conversation in conversations {
+            upsert_official_conversation_on(&transaction, conversation)?;
+            messages_imported += upsert_official_messages_on(&transaction, conversation)?;
+        }
+
+        transaction.commit()?;
+        Ok(OfficialImportSummary {
+            files_processed: 0,
+            conversations_imported: conversations.len(),
+            messages_imported,
+        })
+    }
+
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
         self.search_with_filters(query, &SearchFilters::default(), limit)
     }
@@ -61,18 +81,15 @@ impl ConversationStore {
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
         let mut results = self.search_fts(query, filters, limit)?;
+        append_unique_results(
+            &mut results,
+            self.search_message_fts(query, filters, limit)?,
+            limit,
+        );
 
         if results.len() < limit {
             let fallback = self.search_like(query, filters, limit)?;
-            for result in fallback {
-                if results.iter().all(|existing| existing.id != result.id) {
-                    results.push(result);
-                }
-
-                if results.len() >= limit {
-                    break;
-                }
-            }
+            append_unique_results(&mut results, fallback, limit);
         }
 
         Ok(results)
@@ -126,6 +143,7 @@ impl ConversationStore {
         self.connection.execute_batch(
             r#"
             INSERT INTO conversations_fts(conversations_fts) VALUES('optimize');
+            INSERT INTO messages_fts(messages_fts) VALUES('optimize');
             PRAGMA optimize;
             VACUUM;
             "#,
@@ -205,6 +223,22 @@ impl ConversationStore {
               FOREIGN KEY (conversation_id) REFERENCES conversations(id)
             );
 
+            CREATE TABLE IF NOT EXISTS messages (
+              id TEXT PRIMARY KEY,
+              conversation_id TEXT NOT NULL,
+              service TEXT NOT NULL,
+              role TEXT NOT NULL,
+              message_index INTEGER NOT NULL,
+              text TEXT NOT NULL,
+              source TEXT NOT NULL,
+              captured_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS messages_conversation_source_idx
+              ON messages(conversation_id, source);
+
             CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts USING fts5(
               title,
               url,
@@ -231,6 +265,31 @@ impl ConversationStore {
               INSERT INTO conversations_fts(rowid, title, url, service, browser, profile)
               VALUES (new.rowid, new.title, new.url, new.service, new.browser, new.profile);
             END;
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+              text,
+              service,
+              role,
+              content='messages',
+              content_rowid='rowid'
+            );
+
+            CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+              INSERT INTO messages_fts(rowid, text, service, role)
+              VALUES (new.rowid, new.text, new.service, new.role);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+              INSERT INTO messages_fts(messages_fts, rowid, text, service, role)
+              VALUES ('delete', old.rowid, old.text, old.service, old.role);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+              INSERT INTO messages_fts(messages_fts, rowid, text, service, role)
+              VALUES ('delete', old.rowid, old.text, old.service, old.role);
+              INSERT INTO messages_fts(rowid, text, service, role)
+              VALUES (new.rowid, new.text, new.service, new.role);
+            END;
             "#,
         )?;
 
@@ -243,6 +302,18 @@ impl ConversationStore {
         if fts_has_rows.is_none() {
             self.connection.execute(
                 "INSERT INTO conversations_fts(conversations_fts) VALUES('rebuild')",
+                [],
+            )?;
+        }
+        let messages_fts_has_rows: Option<i64> = self
+            .connection
+            .query_row("SELECT rowid FROM messages_fts LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if messages_fts_has_rows.is_none() {
+            self.connection.execute(
+                "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
                 [],
             )?;
         }
@@ -281,6 +352,38 @@ impl ConversationStore {
         rows_to_results(rows)
     }
 
+    fn search_message_fts(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        let Some(fts_query) = to_fts_query(query) else {
+            return Ok(Vec::new());
+        };
+
+        let filter_sql = filter_where_sql("c", filters);
+        let sql = format!(
+            r#"
+            SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body
+              FROM messages_fts f
+              JOIN messages m ON m.rowid = f.rowid
+              JOIN conversations c ON c.id = m.conversation_id
+             WHERE messages_fts MATCH ?
+               {filter_sql}
+             ORDER BY rank, c.last_seen_at DESC
+             LIMIT ?
+            "#,
+        );
+        let mut values = filter_values(filters);
+        values.insert(0, Value::Text(fts_query));
+        values.push(Value::Integer(limit as i64));
+        let mut statement = self.connection.prepare(&sql)?;
+
+        let rows = statement.query_map(params_from_iter(values), search_result_from_row)?;
+        rows_to_results(rows)
+    }
+
     fn search_like(
         &self,
         query: &str,
@@ -301,10 +404,15 @@ impl ConversationStore {
 
             for pattern in patterns {
                 pattern_clauses.push(
-                    "(c.title LIKE ? OR c.url LIKE ? OR c.service LIKE ? OR c.browser LIKE ? OR c.profile LIKE ?)"
+                    "(c.title LIKE ? OR c.url LIKE ? OR c.service LIKE ? OR c.browser LIKE ? OR c.profile LIKE ? OR EXISTS (
+                        SELECT 1
+                          FROM messages m
+                         WHERE m.conversation_id = c.id
+                           AND m.text LIKE ?
+                    ))"
                         .to_owned(),
                 );
-                for _ in 0..5 {
+                for _ in 0..6 {
                     values.push(Value::Text(pattern.clone()));
                 }
             }
@@ -558,6 +666,158 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
     Ok(())
 }
 
+fn upsert_official_conversation_on(
+    connection: &Connection,
+    conversation: &OfficialImportConversation,
+) -> Result<()> {
+    let now = Utc::now();
+    let has_body = !conversation.messages.is_empty();
+    let browser = "Official export";
+    let profile = conversation.service.display_name();
+
+    connection.execute(
+        r#"
+        INSERT INTO conversations (
+          id, service, conversation_id, title, url, canonical_url,
+          browser, profile, first_seen_at, last_seen_at, body_captured_at, has_body,
+          created_at, updated_at
+        ) VALUES (
+          ?1, ?2, ?3, ?4, ?5, ?6,
+          ?7, ?8, ?9, ?9, ?10, ?11,
+          ?12, ?12
+        )
+        ON CONFLICT(id) DO UPDATE SET
+          title = CASE
+            WHEN trim(excluded.title) = ''
+            THEN conversations.title
+            ELSE excluded.title
+          END,
+          url = excluded.url,
+          canonical_url = excluded.canonical_url,
+          browser = CASE
+            WHEN trim(conversations.browser) = ''
+            THEN excluded.browser
+            ELSE conversations.browser
+          END,
+          profile = CASE
+            WHEN trim(conversations.profile) = ''
+            THEN excluded.profile
+            ELSE conversations.profile
+          END,
+          first_seen_at = CASE
+            WHEN excluded.first_seen_at < conversations.first_seen_at
+            THEN excluded.first_seen_at
+            ELSE conversations.first_seen_at
+          END,
+          last_seen_at = CASE
+            WHEN excluded.last_seen_at > conversations.last_seen_at
+            THEN excluded.last_seen_at
+            ELSE conversations.last_seen_at
+          END,
+          body_captured_at = CASE
+            WHEN excluded.has_body <> 0
+            THEN excluded.body_captured_at
+            ELSE conversations.body_captured_at
+          END,
+          has_body = CASE
+            WHEN excluded.has_body <> 0
+            THEN 1
+            ELSE conversations.has_body
+          END,
+          updated_at = excluded.updated_at
+        "#,
+        params![
+            &conversation.id,
+            conversation.service.as_str(),
+            conversation.conversation_id.as_deref(),
+            &conversation.title,
+            &conversation.url,
+            &conversation.canonical_url,
+            browser,
+            profile,
+            conversation.exported_at,
+            if has_body { Some(now) } else { None },
+            if has_body { 1 } else { 0 },
+            now,
+        ],
+    )?;
+
+    connection.execute(
+        r#"
+        INSERT INTO conversation_visits (
+          id, conversation_id, browser, profile, visited_at, source
+        ) VALUES (
+          ?1, ?2, ?3, ?4, ?5, 'official_export'
+        )
+        ON CONFLICT(id) DO UPDATE SET
+          visited_at = excluded.visited_at
+        "#,
+        params![
+            format!("{}:official_export", conversation.id),
+            &conversation.id,
+            browser,
+            profile,
+            conversation.exported_at,
+        ],
+    )?;
+
+    Ok(())
+}
+
+fn upsert_official_messages_on(
+    connection: &Connection,
+    conversation: &OfficialImportConversation,
+) -> Result<usize> {
+    connection.execute(
+        "DELETE FROM messages WHERE conversation_id = ?1 AND source = 'official_export'",
+        params![&conversation.id],
+    )?;
+
+    let now = Utc::now();
+    let mut inserted = 0;
+
+    for message in &conversation.messages {
+        let text = message.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+
+        connection.execute(
+            r#"
+            INSERT INTO messages (
+              id, conversation_id, service, role, message_index, text,
+              source, captured_at, updated_at
+            ) VALUES (
+              ?1, ?2, ?3, ?4, ?5, ?6,
+              'official_export', ?7, ?8
+            )
+            ON CONFLICT(id) DO UPDATE SET
+              role = excluded.role,
+              message_index = excluded.message_index,
+              text = excluded.text,
+              captured_at = excluded.captured_at,
+              updated_at = excluded.updated_at
+            "#,
+            params![
+                format!(
+                    "{}:official_export:{}",
+                    conversation.id, message.message_index
+                ),
+                &conversation.id,
+                conversation.service.as_str(),
+                &message.role,
+                message.message_index as i64,
+                text,
+                message.created_at.unwrap_or(conversation.exported_at),
+                now,
+            ],
+        )?;
+        inserted += 1;
+    }
+
+    Ok(inserted)
+}
+
 pub fn default_database_path() -> PathBuf {
     if let Some(home) = env::var_os("HOME") {
         return PathBuf::from(home)
@@ -621,6 +881,22 @@ fn is_japanese_search_character(character: char) -> bool {
     )
 }
 
+fn append_unique_results(
+    results: &mut Vec<SearchResult>,
+    additional: Vec<SearchResult>,
+    limit: usize,
+) {
+    for result in additional {
+        if results.iter().all(|existing| existing.id != result.id) {
+            results.push(result);
+        }
+
+        if results.len() >= limit {
+            break;
+        }
+    }
+}
+
 fn rows_to_results(
     rows: rusqlite::MappedRows<
         '_,
@@ -661,7 +937,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
 
     use super::*;
-    use crate::model::ConversationRecord;
+    use crate::model::{ConversationRecord, OfficialImportConversation, OfficialImportMessage};
 
     #[test]
     fn search_finds_japanese_title_substring() -> Result<()> {
@@ -947,6 +1223,51 @@ mod tests {
     }
 
     #[test]
+    fn official_import_marks_body_and_searches_message_text() -> Result<()> {
+        let db = TempDb::new("official-import-search");
+        let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.import_official_conversations(&[official_conversation(
+            "chatgpt:exported",
+            Service::ChatGpt,
+            "OAuth相談",
+            "https://chatgpt.com/c/exported",
+            "リフレッシュトークンのローテーションを確認したい",
+        )])?;
+
+        let results = store.search("ローテーション", 10)?;
+        let status = store.index_status()?;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "chatgpt:exported");
+        assert!(results[0].has_body);
+        assert_eq!(status.body_count, 1);
+        assert_eq!(status.visit_count, 1);
+        assert_eq!(status.browsers[0].label, "Official export");
+        Ok(())
+    }
+
+    #[test]
+    fn prune_before_removes_imported_messages_with_conversation() -> Result<()> {
+        let db = TempDb::new("official-import-prune");
+        let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.import_official_conversations(&[official_conversation_at(
+            "chatgpt:old-export",
+            Service::ChatGpt,
+            "古いエクスポート",
+            "https://chatgpt.com/c/old-export",
+            "本文も削除される",
+            Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap(),
+        )])?;
+
+        let result = store.prune_before(Utc.with_ymd_and_hms(2026, 4, 15, 0, 0, 0).unwrap())?;
+        let results = store.search("削除", 10)?;
+
+        assert_eq!(result.conversations_deleted, 1);
+        assert!(results.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn index_status_summarizes_stored_conversations() -> Result<()> {
         let db = TempDb::new("index-status");
         let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
@@ -1042,6 +1363,48 @@ mod tests {
             browser: browser.to_owned(),
             profile: profile.to_owned(),
             visited_at,
+        }
+    }
+
+    fn official_conversation(
+        id: &str,
+        service: Service,
+        title: &str,
+        canonical_url: &str,
+        text: &str,
+    ) -> OfficialImportConversation {
+        official_conversation_at(
+            id,
+            service,
+            title,
+            canonical_url,
+            text,
+            Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap(),
+        )
+    }
+
+    fn official_conversation_at(
+        id: &str,
+        service: Service,
+        title: &str,
+        canonical_url: &str,
+        text: &str,
+        exported_at: DateTime<Utc>,
+    ) -> OfficialImportConversation {
+        OfficialImportConversation {
+            id: id.to_owned(),
+            service,
+            conversation_id: Some(id.split(':').nth(1).unwrap_or(id).to_owned()),
+            title: title.to_owned(),
+            url: canonical_url.to_owned(),
+            canonical_url: canonical_url.to_owned(),
+            exported_at,
+            messages: vec![OfficialImportMessage {
+                role: "user".to_owned(),
+                message_index: 0,
+                text: text.to_owned(),
+                created_at: Some(exported_at),
+            }],
         }
     }
 
