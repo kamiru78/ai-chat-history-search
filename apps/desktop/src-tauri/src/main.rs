@@ -1,6 +1,7 @@
 use ai_chat_history_core::{
-    default_database_path, import_official_export_file, scan_browser_history, ConnectionOptions,
-    ConversationStore, IndexStatus, OfficialImportSummary, RetentionCleanupResult, ScanOptions,
+    default_database_path, import_official_export_file, preview_official_export_file,
+    scan_browser_history, ConnectionOptions, ConversationStore, IndexStatus,
+    OfficialImportBodyDeleteResult, OfficialImportSummary, RetentionCleanupResult, ScanOptions,
     SearchFilters, SearchResult, Service,
 };
 use serde::Serialize;
@@ -63,6 +64,19 @@ struct OfficialImportResponse {
     database_path: String,
     #[serde(flatten)]
     summary: OfficialImportSummary,
+}
+
+#[derive(Debug, Serialize)]
+struct OfficialImportPreviewResponse {
+    #[serde(flatten)]
+    summary: OfficialImportSummary,
+}
+
+#[derive(Debug, Serialize)]
+struct DeleteOfficialImportBodiesResponse {
+    database_path: String,
+    #[serde(flatten)]
+    result: OfficialImportBodyDeleteResult,
 }
 
 #[tauri::command]
@@ -204,6 +218,37 @@ fn import_official_export(path: String) -> Result<OfficialImportResponse, String
     Ok(OfficialImportResponse {
         database_path: database_path.display().to_string(),
         summary,
+    })
+}
+
+#[tauri::command]
+fn preview_official_export(path: String) -> Result<OfficialImportPreviewResponse, String> {
+    let import_path = expand_user_path(path.trim())?;
+    if !import_path.is_file() {
+        return Err(format!(
+            "export file does not exist: {}",
+            import_path.display()
+        ));
+    }
+
+    let summary = preview_official_export_file(&import_path).map_err(|error| error.to_string())?;
+    Ok(OfficialImportPreviewResponse { summary })
+}
+
+#[tauri::command]
+fn delete_official_import_bodies() -> Result<DeleteOfficialImportBodiesResponse, String> {
+    let database_path = default_database_path();
+    let store = ConversationStore::open(&ConnectionOptions {
+        path: database_path.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    let result = store
+        .delete_official_export_bodies()
+        .map_err(|error| error.to_string())?;
+
+    Ok(DeleteOfficialImportBodiesResponse {
+        database_path: database_path.display().to_string(),
+        result,
     })
 }
 
@@ -350,6 +395,7 @@ fn run_open_command<const N: usize>(program: &str, args: [&str; N]) -> Result<()
 fn main() {
     tauri::Builder::default()
         .plugin(global_shortcut_plugin())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             setup_tray(app)?;
             Ok(())
@@ -363,6 +409,8 @@ fn main() {
             optimize_local_database,
             apply_retention,
             import_official_export,
+            preview_official_export,
+            delete_official_import_bodies,
             open_conversation_url
         ])
         .run(tauri::generate_context!())

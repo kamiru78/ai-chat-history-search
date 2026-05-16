@@ -83,4 +83,13 @@ pub struct OfficialImportSummary {
     pub files_processed: usize,
     pub conversations_imported: usize,
     pub messages_imported: usize,
+    pub conversations_created: usize,
+    pub conversations_updated: usize,
+    pub messages_replaced: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OfficialImportBodyDeleteResult {
+    pub conversations_updated: usize,
+    pub messages_deleted: usize,
 }

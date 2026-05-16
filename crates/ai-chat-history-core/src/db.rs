@@ -7,10 +7,17 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::model::{
-    ConversationRecord, IndexBucket, IndexStatus, OfficialImportConversation,
-    OfficialImportSummary, RetentionCleanupResult, SearchFilters, SearchResult,
+    ConversationRecord, IndexBucket, IndexStatus, OfficialImportBodyDeleteResult,
+    OfficialImportConversation, OfficialImportSummary, RetentionCleanupResult, SearchFilters,
+    SearchResult,
 };
 use crate::service::Service;
+
+#[derive(Debug, Clone, Default)]
+struct OfficialMessageImportResult {
+    inserted: usize,
+    replaced: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct ConnectionOptions {
@@ -56,10 +63,22 @@ impl ConversationStore {
     ) -> Result<OfficialImportSummary> {
         let transaction = self.connection.transaction()?;
         let mut messages_imported = 0;
+        let mut messages_replaced = 0;
+        let mut conversations_created = 0;
+        let mut conversations_updated = 0;
 
         for conversation in conversations {
+            let existed = conversation_exists_on(&transaction, &conversation.id)?;
             upsert_official_conversation_on(&transaction, conversation)?;
-            messages_imported += upsert_official_messages_on(&transaction, conversation)?;
+            let message_result = upsert_official_messages_on(&transaction, conversation)?;
+            messages_imported += message_result.inserted;
+            messages_replaced += message_result.replaced;
+
+            if existed {
+                conversations_updated += 1;
+            } else {
+                conversations_created += 1;
+            }
         }
 
         transaction.commit()?;
@@ -67,6 +86,35 @@ impl ConversationStore {
             files_processed: 0,
             conversations_imported: conversations.len(),
             messages_imported,
+            conversations_created,
+            conversations_updated,
+            messages_replaced,
+        })
+    }
+
+    pub fn delete_official_export_bodies(&self) -> Result<OfficialImportBodyDeleteResult> {
+        let messages_deleted = self
+            .connection
+            .execute("DELETE FROM messages WHERE source = 'official_export'", [])?;
+        let conversations_updated = self.connection.execute(
+            r#"
+            UPDATE conversations
+               SET has_body = 0,
+                   body_captured_at = NULL,
+                   updated_at = ?1
+             WHERE NOT EXISTS (
+               SELECT 1
+                 FROM messages m
+                WHERE m.conversation_id = conversations.id
+             )
+               AND (has_body <> 0 OR body_captured_at IS NOT NULL)
+            "#,
+            params![Utc::now()],
+        )?;
+
+        Ok(OfficialImportBodyDeleteResult {
+            conversations_updated,
+            messages_deleted,
         })
     }
 
@@ -666,6 +714,15 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
     Ok(())
 }
 
+fn conversation_exists_on(connection: &Connection, id: &str) -> Result<bool> {
+    let exists: i64 = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)",
+        params![id],
+        |row| row.get(0),
+    )?;
+    Ok(exists != 0)
+}
+
 fn upsert_official_conversation_on(
     connection: &Connection,
     conversation: &OfficialImportConversation,
@@ -767,8 +824,8 @@ fn upsert_official_conversation_on(
 fn upsert_official_messages_on(
     connection: &Connection,
     conversation: &OfficialImportConversation,
-) -> Result<usize> {
-    connection.execute(
+) -> Result<OfficialMessageImportResult> {
+    let replaced = connection.execute(
         "DELETE FROM messages WHERE conversation_id = ?1 AND source = 'official_export'",
         params![&conversation.id],
     )?;
@@ -815,7 +872,7 @@ fn upsert_official_messages_on(
         inserted += 1;
     }
 
-    Ok(inserted)
+    Ok(OfficialMessageImportResult { inserted, replaced })
 }
 
 pub fn default_database_path() -> PathBuf {
@@ -1226,7 +1283,7 @@ mod tests {
     fn official_import_marks_body_and_searches_message_text() -> Result<()> {
         let db = TempDb::new("official-import-search");
         let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
-        store.import_official_conversations(&[official_conversation(
+        let summary = store.import_official_conversations(&[official_conversation(
             "chatgpt:exported",
             Service::ChatGpt,
             "OAuth相談",
@@ -1237,12 +1294,73 @@ mod tests {
         let results = store.search("ローテーション", 10)?;
         let status = store.index_status()?;
 
+        assert_eq!(summary.conversations_created, 1);
+        assert_eq!(summary.conversations_updated, 0);
+        assert_eq!(summary.messages_replaced, 0);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, "chatgpt:exported");
         assert!(results[0].has_body);
         assert_eq!(status.body_count, 1);
         assert_eq!(status.visit_count, 1);
         assert_eq!(status.browsers[0].label, "Official export");
+        Ok(())
+    }
+
+    #[test]
+    fn official_import_reports_updated_conversations_and_replaced_messages() -> Result<()> {
+        let db = TempDb::new("official-import-diff-summary");
+        let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.import_official_conversations(&[official_conversation(
+            "chatgpt:diff",
+            Service::ChatGpt,
+            "差分表示の会話",
+            "https://chatgpt.com/c/diff",
+            "最初の本文",
+        )])?;
+
+        let summary = store.import_official_conversations(&[official_conversation(
+            "chatgpt:diff",
+            Service::ChatGpt,
+            "差分表示の会話",
+            "https://chatgpt.com/c/diff",
+            "更新後の本文",
+        )])?;
+        let old_results = store.search("最初の本文", 10)?;
+        let new_results = store.search("更新後の本文", 10)?;
+
+        assert_eq!(summary.conversations_created, 0);
+        assert_eq!(summary.conversations_updated, 1);
+        assert_eq!(summary.messages_imported, 1);
+        assert_eq!(summary.messages_replaced, 1);
+        assert!(old_results.is_empty());
+        assert_eq!(new_results.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn delete_official_export_bodies_removes_messages_but_keeps_conversation() -> Result<()> {
+        let db = TempDb::new("official-import-body-delete");
+        let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.import_official_conversations(&[official_conversation(
+            "chatgpt:delete-body",
+            Service::ChatGpt,
+            "本文削除の会話",
+            "https://chatgpt.com/c/delete-body",
+            "この本文だけ削除される",
+        )])?;
+
+        let result = store.delete_official_export_bodies()?;
+        let body_results = store.search("削除される", 10)?;
+        let title_results = store.search("本文削除", 10)?;
+        let status = store.index_status()?;
+
+        assert_eq!(result.messages_deleted, 1);
+        assert_eq!(result.conversations_updated, 1);
+        assert!(body_results.is_empty());
+        assert_eq!(title_results.len(), 1);
+        assert!(!title_results[0].has_body);
+        assert_eq!(status.conversation_count, 1);
+        assert_eq!(status.body_count, 0);
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 import React, { FormEvent, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import "./styles.css";
 
 type Service = "chatgpt" | "claude" | "gemini";
@@ -48,6 +49,24 @@ type OfficialImportResponse = {
   files_processed: number;
   conversations_imported: number;
   messages_imported: number;
+  conversations_created: number;
+  conversations_updated: number;
+  messages_replaced: number;
+};
+
+type OfficialImportPreviewResponse = {
+  files_processed: number;
+  conversations_imported: number;
+  messages_imported: number;
+  conversations_created: number;
+  conversations_updated: number;
+  messages_replaced: number;
+};
+
+type DeleteOfficialImportBodiesResponse = {
+  database_path: string;
+  conversations_updated: number;
+  messages_deleted: number;
 };
 
 type IndexBucket = {
@@ -96,6 +115,8 @@ function App() {
     () => window.localStorage.getItem(retentionDaysStorageKey) ?? "0",
   );
   const [officialExportPath, setOfficialExportPath] = useState("");
+  const [officialExportPreview, setOfficialExportPreview] =
+    useState<OfficialImportPreviewResponse | null>(null);
 
   useEffect(() => {
     void refreshMetadata();
@@ -272,6 +293,7 @@ function App() {
     setIsBusy(true);
     try {
       const response = await invoke<OfficialImportResponse>("import_official_export", { path });
+      setOfficialExportPreview(null);
       await refreshMetadata();
       if (query.trim()) {
         await search(query);
@@ -281,10 +303,94 @@ function App() {
           response.files_processed,
         )}件、会話${formatNumber(response.conversations_imported)}件、本文${formatNumber(
           response.messages_imported,
-        )}件）`,
+        )}件、新規${formatNumber(response.conversations_created)}件、更新${formatNumber(
+          response.conversations_updated,
+        )}件、置換本文${formatNumber(response.messages_replaced)}件）`,
       );
     } catch (error) {
       recordError("公式エクスポート取り込み", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function previewOfficialExport(pathOverride?: string) {
+    const path = (pathOverride ?? officialExportPath).trim();
+    if (!path) {
+      setStatus("公式エクスポートのzipまたはJSONファイルパスを入力してください");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<OfficialImportPreviewResponse>("preview_official_export", {
+        path,
+      });
+      setOfficialExportPreview(response);
+      setStatus(
+        `取り込み予定: ファイル${formatNumber(response.files_processed)}件、会話${formatNumber(
+          response.conversations_imported,
+        )}件、本文${formatNumber(response.messages_imported)}件`,
+      );
+    } catch (error) {
+      setOfficialExportPreview(null);
+      recordError("公式エクスポート確認", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function chooseOfficialExportFile() {
+    setIsBusy(true);
+    try {
+      const selectedPath = await open({
+        multiple: false,
+        directory: false,
+        filters: [
+          {
+            name: "Official export",
+            extensions: ["zip", "json"],
+          },
+        ],
+      });
+
+      if (typeof selectedPath === "string") {
+        setOfficialExportPath(selectedPath);
+        setOfficialExportPreview(null);
+        await previewOfficialExport(selectedPath);
+      }
+    } catch (error) {
+      recordError("公式エクスポート選択", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function deleteOfficialImportBodies() {
+    const confirmed = window.confirm(
+      "公式エクスポート由来の本文だけを削除します。会話タイトルとURLは残ります。続行しますか？",
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<DeleteOfficialImportBodiesResponse>(
+        "delete_official_import_bodies",
+      );
+      setOfficialExportPreview(null);
+      await refreshMetadata();
+      if (query.trim()) {
+        await search(query);
+      }
+      setStatus(
+        `公式エクスポート本文を削除しました（本文${formatNumber(
+          response.messages_deleted,
+        )}件、会話${formatNumber(response.conversations_updated)}件を更新）`,
+      );
+    } catch (error) {
+      recordError("公式エクスポート本文削除", error);
     } finally {
       setIsBusy(false);
     }
@@ -422,13 +528,36 @@ function App() {
             公式エクスポート
             <input
               value={officialExportPath}
-              onChange={(event) => setOfficialExportPath(event.target.value)}
+              onChange={(event) => {
+                setOfficialExportPath(event.target.value);
+                setOfficialExportPreview(null);
+              }}
               disabled={isBusy}
               placeholder="~/Downloads/export.zip"
             />
           </label>
+          <button type="button" disabled={isBusy} onClick={chooseOfficialExportFile}>
+            選択
+          </button>
+          <button type="button" disabled={isBusy} onClick={() => previewOfficialExport()}>
+            確認
+          </button>
           <button type="button" disabled={isBusy} onClick={importOfficialExport}>
             取り込み
+          </button>
+          {officialExportPreview && (
+            <span className="export-preview">
+              {formatNumber(officialExportPreview.conversations_imported)}会話 /{" "}
+              {formatNumber(officialExportPreview.messages_imported)}本文
+            </span>
+          )}
+          <button
+            className="danger-button"
+            type="button"
+            disabled={isBusy}
+            onClick={deleteOfficialImportBodies}
+          >
+            本文削除
           </button>
           <button className="danger-button" type="button" disabled={isBusy} onClick={deleteDatabase}>
             DB削除

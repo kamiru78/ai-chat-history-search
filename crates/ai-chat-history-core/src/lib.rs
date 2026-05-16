@@ -8,9 +8,9 @@ pub mod time;
 pub use browser::{scan_browser_history, BrowserProfile, ScanOptions, ScanSummary};
 pub use db::{default_database_path, ConnectionOptions, ConversationStore};
 pub use model::{
-    ConversationRecord, IndexBucket, IndexStatus, OfficialImportConversation,
-    OfficialImportMessage, OfficialImportSummary, RetentionCleanupResult, SearchFilters,
-    SearchResult,
+    ConversationRecord, IndexBucket, IndexStatus, OfficialImportBodyDeleteResult,
+    OfficialImportConversation, OfficialImportMessage, OfficialImportSummary,
+    RetentionCleanupResult, SearchFilters, SearchResult,
 };
-pub use official_export::import_official_export_file;
+pub use official_export::{import_official_export_file, preview_official_export_file};
 pub use service::{classify_url, normalize_url, Service};

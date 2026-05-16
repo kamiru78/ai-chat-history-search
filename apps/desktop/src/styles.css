@@ -104,6 +104,12 @@ select {
   min-width: min(420px, 100%);
 }
 
+.export-preview {
+  color: #384150;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .maintenance-row button.danger-button {
   border-color: #c74a2c;
   color: #9f3218;

@@ -35,6 +35,25 @@ pub fn import_official_export_file(
     Ok(summary)
 }
 
+pub fn preview_official_export_file(path: &Path) -> Result<OfficialImportSummary> {
+    let parsed = parse_official_export_file(path)?;
+    Ok(summary_for_parsed_export(&parsed))
+}
+
+fn summary_for_parsed_export(parsed: &ParsedOfficialExport) -> OfficialImportSummary {
+    OfficialImportSummary {
+        files_processed: parsed.files_processed,
+        conversations_imported: parsed.conversations.len(),
+        messages_imported: parsed
+            .conversations
+            .iter()
+            .flat_map(|conversation| &conversation.messages)
+            .filter(|message| !message.text.trim().is_empty())
+            .count(),
+        ..Default::default()
+    }
+}
+
 fn parse_official_export_file(path: &Path) -> Result<ParsedOfficialExport> {
     if path.extension().and_then(|value| value.to_str()) == Some("zip") {
         return parse_zip_export(path);
@@ -644,6 +663,43 @@ mod tests {
             parsed.conversations[0].messages[0].text,
             "京都旅行の相談\nhttps://gemini.google.com/app/abc\n旅程を作成"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_summary_counts_non_empty_messages_without_importing() -> Result<()> {
+        let parsed = ParsedOfficialExport {
+            files_processed: 2,
+            conversations: vec![OfficialImportConversation {
+                id: "chatgpt:summary".to_owned(),
+                service: Service::ChatGpt,
+                conversation_id: Some("summary".to_owned()),
+                title: "Summary".to_owned(),
+                url: "https://chatgpt.com/c/summary".to_owned(),
+                canonical_url: "https://chatgpt.com/c/summary".to_owned(),
+                exported_at: Utc::now(),
+                messages: vec![
+                    OfficialImportMessage {
+                        role: "user".to_owned(),
+                        message_index: 0,
+                        text: "本文".to_owned(),
+                        created_at: None,
+                    },
+                    OfficialImportMessage {
+                        role: "assistant".to_owned(),
+                        message_index: 1,
+                        text: "  ".to_owned(),
+                        created_at: None,
+                    },
+                ],
+            }],
+        };
+
+        let summary = summary_for_parsed_export(&parsed);
+
+        assert_eq!(summary.files_processed, 2);
+        assert_eq!(summary.conversations_imported, 1);
+        assert_eq!(summary.messages_imported, 1);
         Ok(())
     }
 }
