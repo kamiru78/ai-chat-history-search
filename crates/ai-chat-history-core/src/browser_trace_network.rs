@@ -17,6 +17,7 @@ pub struct BrowserTraceNetworkReport {
     pub requests_analyzed: usize,
     pub service_summaries: Vec<BrowserTraceNetworkServiceSummary>,
     pub service_observations: Vec<BrowserTraceNetworkServiceObservation>,
+    pub observation_markdown: String,
     pub policy_buckets: Vec<BrowserTraceNetworkBucket>,
     pub candidates: Vec<BrowserTraceNetworkCandidate>,
 }
@@ -191,12 +192,24 @@ fn analyze_network_trace_files(files: &[PathBuf]) -> Result<BrowserTraceNetworkR
             .then_with(|| a.method.cmp(&b.method))
     });
 
+    let service_summaries = service_summaries(&candidates);
+    let service_observations = service_observations(&candidates);
+    let policy_buckets = policy_buckets(&candidates);
+    let observation_markdown = observation_markdown(
+        files.len(),
+        requests_analyzed,
+        &service_summaries,
+        &service_observations,
+        &policy_buckets,
+    );
+
     Ok(BrowserTraceNetworkReport {
         files_analyzed: files.len(),
         requests_analyzed,
-        service_summaries: service_summaries(&candidates),
-        service_observations: service_observations(&candidates),
-        policy_buckets: policy_buckets(&candidates),
+        service_summaries,
+        service_observations,
+        observation_markdown,
+        policy_buckets,
         candidates,
     })
 }
@@ -780,6 +793,128 @@ fn observation_notes(
     notes
 }
 
+fn observation_markdown(
+    files_analyzed: usize,
+    requests_analyzed: usize,
+    service_summaries: &[BrowserTraceNetworkServiceSummary],
+    service_observations: &[BrowserTraceNetworkServiceObservation],
+    policy_buckets: &[BrowserTraceNetworkBucket],
+) -> String {
+    let mut output = String::new();
+    output.push_str("# Browser Trace Network Observation\n\n");
+    output.push_str(&format!("- files_analyzed: {files_analyzed}\n"));
+    output.push_str(&format!("- requests_analyzed: {requests_analyzed}\n"));
+    output.push_str(&format!(
+        "- policy_buckets: {}\n",
+        format_bucket_values(policy_buckets)
+    ));
+
+    for observation in service_observations {
+        output.push_str(&format!("\n## {}\n\n", observation.service.display_name()));
+        if let Some(summary) = service_summaries
+            .iter()
+            .find(|summary| summary.service == observation.service)
+        {
+            output.push_str(&format!(
+                "- candidates: total={}, history_list={}, conversation_detail={}, generation_stream={}\n",
+                summary.candidates,
+                summary.history_list_candidates,
+                summary.conversation_detail_candidates,
+                summary.stream_candidates
+            ));
+            output.push_str(&format!(
+                "- policies: browser_session_only={}, investigate_before_use={}, do_not_call_directly={}\n",
+                summary.browser_session_only_candidates,
+                summary.investigate_before_use_candidates,
+                summary.do_not_call_directly_candidates
+            ));
+        }
+        output.push_str(&format!(
+            "- auth: {}\n",
+            format_observation_values(&observation.auth_indicators)
+        ));
+        output.push_str(&format!(
+            "- pagination: {}\n",
+            format_observation_values(&observation.pagination_indicators)
+        ));
+        output.push_str(&format!(
+            "- notes: {}\n",
+            format_observation_values(&observation.notes)
+        ));
+        push_endpoint_markdown(
+            &mut output,
+            "history_list",
+            observation.history_list.as_ref(),
+        );
+        push_endpoint_markdown(
+            &mut output,
+            "conversation_detail",
+            observation.conversation_detail.as_ref(),
+        );
+        push_endpoint_markdown(
+            &mut output,
+            "generation_stream",
+            observation.generation_stream.as_ref(),
+        );
+    }
+
+    output
+}
+
+fn push_endpoint_markdown(
+    output: &mut String,
+    label: &str,
+    endpoint: Option<&BrowserTraceNetworkEndpointObservation>,
+) {
+    let Some(endpoint) = endpoint else {
+        output.push_str(&format!("- {label}: not_observed\n"));
+        return;
+    };
+
+    let status = endpoint
+        .status
+        .map(|status| status.to_string())
+        .unwrap_or_else(|| "unknown".to_owned());
+    let mime_type = endpoint.mime_type.as_deref().unwrap_or("unknown");
+    output.push_str(&format!(
+        "- {label}: {} `{}` (transport={}, api_family={}, policy={}, risk={}, status={}, mime={}, pagination={}, request_shape={})\n",
+        endpoint.method,
+        markdown_code(&endpoint.endpoint_template),
+        endpoint.transport,
+        endpoint.api_family,
+        endpoint.integration_policy,
+        endpoint.direct_call_risk,
+        status,
+        mime_type,
+        format_observation_values(&endpoint.pagination_indicators),
+        format_observation_values(&endpoint.request_shape)
+    ));
+}
+
+fn format_bucket_values(buckets: &[BrowserTraceNetworkBucket]) -> String {
+    if buckets.is_empty() {
+        return "none".to_owned();
+    }
+
+    buckets
+        .iter()
+        .map(|bucket| format!("{}={}", bucket.label, bucket.count))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_observation_values(values: &[String]) -> String {
+    if values.is_empty() {
+        "none".to_owned()
+    } else {
+        values.join(", ")
+    }
+}
+
+fn markdown_code(value: &str) -> String {
+    value.replace('`', "\\`")
+}
+
 fn transport(method: &str, resource_type: Option<&str>, mime_type: Option<&str>) -> String {
     let resource_type = resource_type.unwrap_or_default();
     let mime_type = mime_type.unwrap_or_default();
@@ -1034,6 +1169,18 @@ mod tests {
         assert!(report.service_observations[0]
             .notes
             .contains(&"conversation_detail_not_observed".to_owned()));
+        assert!(report
+            .observation_markdown
+            .contains("# Browser Trace Network Observation"));
+        assert!(report
+            .observation_markdown
+            .contains("- policy_buckets: browser_session_only=1"));
+        assert!(report.observation_markdown.contains(
+            "- history_list: GET `https://chatgpt.com/backend-api/conversations?offset&limit`"
+        ));
+        assert!(report
+            .observation_markdown
+            .contains("- conversation_detail: not_observed"));
         assert_eq!(
             report.service_summaries,
             vec![BrowserTraceNetworkServiceSummary {
@@ -1125,6 +1272,10 @@ mod tests {
         assert!(report.service_observations[0]
             .notes
             .contains(&"auth_not_observed".to_owned()));
+        assert!(report.observation_markdown.contains(
+            "- conversation_detail: POST `https://claude.ai/api/organizations/{id}/chat_conversations/{id}`"
+        ));
+        assert!(report.observation_markdown.contains("- auth: none"));
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
@@ -1163,6 +1314,12 @@ mod tests {
         assert!(report.service_observations[0]
             .notes
             .contains(&"generation_or_streaming_endpoint_present".to_owned()));
+        assert!(report
+            .observation_markdown
+            .contains("- generation_stream: POST `https://chatgpt.com/backend-api/conversation`"));
+        assert!(report
+            .observation_markdown
+            .contains("policy=do_not_call_directly"));
         assert_eq!(
             report.candidates[0].integration_policy,
             "do_not_call_directly"

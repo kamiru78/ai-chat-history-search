@@ -150,6 +150,7 @@ type BrowserTraceNetworkAnalysisResponse = {
   requests_analyzed: number;
   service_summaries: BrowserTraceNetworkServiceSummary[];
   service_observations: BrowserTraceNetworkServiceObservation[];
+  observation_markdown: string;
   policy_buckets: BrowserTraceNetworkBucket[];
   candidates: BrowserTraceNetworkCandidate[];
 };
@@ -905,6 +906,9 @@ function App() {
               </li>
             ))}
           </ol>
+        )}
+        {networkTraceReport && networkTraceReport.observation_markdown.trim() && (
+          <pre className="trace-observation-markdown">{networkTraceReport.observation_markdown}</pre>
         )}
         {networkTraceReport && networkTraceReport.candidates.length > 0 && (
           <ol className="trace-network-candidates">
