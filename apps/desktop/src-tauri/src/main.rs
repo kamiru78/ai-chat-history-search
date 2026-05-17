@@ -1,6 +1,7 @@
 use ai_chat_history_core::{
-    default_database_path, import_official_export_file, preview_official_export_file,
-    scan_browser_history, ConnectionOptions, ConversationStore, IndexStatus,
+    default_database_path, import_browser_trace_file, import_official_export_file,
+    preview_browser_trace_file, preview_official_export_file, scan_browser_history,
+    CaptureImportSummary, ConnectionOptions, ConversationStore, IndexStatus,
     OfficialImportBodyDeleteResult, OfficialImportSummary, RetentionCleanupResult, ScanOptions,
     SearchFilters, SearchResult, Service,
 };
@@ -70,6 +71,19 @@ struct OfficialImportResponse {
 struct OfficialImportPreviewResponse {
     #[serde(flatten)]
     summary: OfficialImportSummary,
+}
+
+#[derive(Debug, Serialize)]
+struct BrowserTraceImportResponse {
+    database_path: String,
+    #[serde(flatten)]
+    summary: CaptureImportSummary,
+}
+
+#[derive(Debug, Serialize)]
+struct BrowserTracePreviewResponse {
+    #[serde(flatten)]
+    summary: CaptureImportSummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -233,6 +247,44 @@ fn preview_official_export(path: String) -> Result<OfficialImportPreviewResponse
 
     let summary = preview_official_export_file(&import_path).map_err(|error| error.to_string())?;
     Ok(OfficialImportPreviewResponse { summary })
+}
+
+#[tauri::command]
+fn import_browser_trace(path: String) -> Result<BrowserTraceImportResponse, String> {
+    let import_path = expand_user_path(path.trim())?;
+    if !import_path.is_file() {
+        return Err(format!(
+            "browser trace file does not exist: {}",
+            import_path.display()
+        ));
+    }
+
+    let database_path = default_database_path();
+    let mut store = ConversationStore::open(&ConnectionOptions {
+        path: database_path.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    let summary =
+        import_browser_trace_file(&mut store, &import_path).map_err(|error| error.to_string())?;
+
+    Ok(BrowserTraceImportResponse {
+        database_path: database_path.display().to_string(),
+        summary,
+    })
+}
+
+#[tauri::command]
+fn preview_browser_trace(path: String) -> Result<BrowserTracePreviewResponse, String> {
+    let import_path = expand_user_path(path.trim())?;
+    if !import_path.is_file() {
+        return Err(format!(
+            "browser trace file does not exist: {}",
+            import_path.display()
+        ));
+    }
+
+    let summary = preview_browser_trace_file(&import_path).map_err(|error| error.to_string())?;
+    Ok(BrowserTracePreviewResponse { summary })
 }
 
 #[tauri::command]
@@ -410,6 +462,8 @@ fn main() {
             apply_retention,
             import_official_export,
             preview_official_export,
+            import_browser_trace,
+            preview_browser_trace,
             delete_official_import_bodies,
             open_conversation_url
         ])

@@ -929,6 +929,7 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] `browser_history` / `official_export` / `browser_extension` / `browser_trace` / `admin_export` / `app_local_data` のsource_typeをDBとUIに反映する。
 - [x] `capture_sources` 相当の取得元管理を追加する。
 - [x] 取得状態を `title_only` / `partial` / `complete` / `failed` で表示できるようにする。
+- [x] browser trace captureの保存入口として、JSON traceファイルを共通Capture保存経路に取り込めるようにする。
 - [ ] browser trace captureのPoCを作り、ユーザーが開いたChatGPT / Claude / GeminiのWeb UIから本文を抽出できる範囲を検証する。
 - [ ] browser trace captureには、対象サービス、対象アカウント、最大取得件数、停止ボタン、取得ログを必須にする。
 - [ ] Enterprise/Business系アカウント向けに、公式管理者API/監査エクスポート/管理者提供ファイルの取り込み可能性を調査する。

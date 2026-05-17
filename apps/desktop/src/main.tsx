@@ -65,6 +65,23 @@ type OfficialImportPreviewResponse = {
   messages_replaced: number;
 };
 
+type BrowserTraceImportResponse = {
+  database_path: string;
+  conversations_imported: number;
+  messages_imported: number;
+  conversations_created: number;
+  conversations_updated: number;
+  messages_replaced: number;
+};
+
+type BrowserTracePreviewResponse = {
+  conversations_imported: number;
+  messages_imported: number;
+  conversations_created: number;
+  conversations_updated: number;
+  messages_replaced: number;
+};
+
 type DeleteOfficialImportBodiesResponse = {
   database_path: string;
   conversations_updated: number;
@@ -134,6 +151,9 @@ function App() {
   const [officialExportPath, setOfficialExportPath] = useState("");
   const [officialExportPreview, setOfficialExportPreview] =
     useState<OfficialImportPreviewResponse | null>(null);
+  const [browserTracePath, setBrowserTracePath] = useState("");
+  const [browserTracePreview, setBrowserTracePreview] =
+    useState<BrowserTracePreviewResponse | null>(null);
 
   useEffect(() => {
     void refreshMetadata();
@@ -383,6 +403,89 @@ function App() {
     }
   }
 
+  async function importBrowserTrace() {
+    const path = browserTracePath.trim();
+    if (!path) {
+      setStatus("Browser Trace JSONファイルパスを入力してください");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<BrowserTraceImportResponse>("import_browser_trace", { path });
+      setBrowserTracePreview(null);
+      await refreshMetadata();
+      if (query.trim()) {
+        await search(query);
+      }
+      setStatus(
+        `Browser Traceを取り込みました（会話${formatNumber(
+          response.conversations_imported,
+        )}件、本文${formatNumber(response.messages_imported)}件、新規${formatNumber(
+          response.conversations_created,
+        )}件、更新${formatNumber(response.conversations_updated)}件、置換本文${formatNumber(
+          response.messages_replaced,
+        )}件）`,
+      );
+    } catch (error) {
+      recordError("Browser Trace取り込み", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function previewBrowserTrace(pathOverride?: string) {
+    const path = (pathOverride ?? browserTracePath).trim();
+    if (!path) {
+      setStatus("Browser Trace JSONファイルパスを入力してください");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<BrowserTracePreviewResponse>("preview_browser_trace", {
+        path,
+      });
+      setBrowserTracePreview(response);
+      setStatus(
+        `取り込み予定: 会話${formatNumber(
+          response.conversations_imported,
+        )}件、本文${formatNumber(response.messages_imported)}件`,
+      );
+    } catch (error) {
+      setBrowserTracePreview(null);
+      recordError("Browser Trace確認", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function chooseBrowserTraceFile() {
+    setIsBusy(true);
+    try {
+      const selectedPath = await open({
+        multiple: false,
+        directory: false,
+        filters: [
+          {
+            name: "Browser trace",
+            extensions: ["json"],
+          },
+        ],
+      });
+
+      if (typeof selectedPath === "string") {
+        setBrowserTracePath(selectedPath);
+        setBrowserTracePreview(null);
+        await previewBrowserTrace(selectedPath);
+      }
+    } catch (error) {
+      recordError("Browser Trace選択", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   async function deleteOfficialImportBodies() {
     const confirmed = window.confirm(
       "公式エクスポート由来の本文だけを削除します。会話タイトルとURLは残ります。続行しますか？",
@@ -566,6 +669,33 @@ function App() {
             <span className="export-preview">
               {formatNumber(officialExportPreview.conversations_imported)}会話 /{" "}
               {formatNumber(officialExportPreview.messages_imported)}本文
+            </span>
+          )}
+          <label className="export-path-control">
+            Browser Trace
+            <input
+              value={browserTracePath}
+              onChange={(event) => {
+                setBrowserTracePath(event.target.value);
+                setBrowserTracePreview(null);
+              }}
+              disabled={isBusy}
+              placeholder="~/Downloads/browser-trace.json"
+            />
+          </label>
+          <button type="button" disabled={isBusy} onClick={chooseBrowserTraceFile}>
+            選択
+          </button>
+          <button type="button" disabled={isBusy} onClick={() => previewBrowserTrace()}>
+            確認
+          </button>
+          <button type="button" disabled={isBusy} onClick={importBrowserTrace}>
+            取り込み
+          </button>
+          {browserTracePreview && (
+            <span className="export-preview">
+              {formatNumber(browserTracePreview.conversations_imported)}会話 /{" "}
+              {formatNumber(browserTracePreview.messages_imported)}本文
             </span>
           )}
           <button
