@@ -244,14 +244,39 @@ select {
   color: #6b7280;
 }
 
-.trace-observation-markdown {
-  max-height: 260px;
-  overflow: auto;
+.trace-observation-markdown-panel {
+  display: grid;
+  gap: 6px;
   margin: 0;
   border: 1px solid #d8dde5;
   border-radius: 6px;
   padding: 8px;
   background: #ffffff;
+}
+
+.trace-observation-markdown-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #4f5663;
+  font-size: 12px;
+}
+
+.trace-observation-markdown-actions button {
+  height: 28px;
+  border: 1px solid #c9ced6;
+  border-radius: 6px;
+  padding: 0 10px;
+  background: #ffffff;
+  color: #384150;
+  font-size: 12px;
+}
+
+.trace-observation-markdown {
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
   color: #384150;
   font-size: 12px;
   line-height: 1.5;

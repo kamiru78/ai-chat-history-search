@@ -591,6 +591,21 @@ function App() {
     }
   }
 
+  async function copyNetworkTraceMarkdown() {
+    const markdown = networkTraceReport?.observation_markdown.trim();
+    if (!markdown) {
+      setStatus("コピーできる観測メモがありません");
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(markdown);
+      setStatus("Network Traceの観測メモMarkdownをコピーしました");
+    } catch (error) {
+      recordError("Network Trace Markdownコピー", error);
+    }
+  }
+
   async function chooseNetworkTraceDirectory() {
     setIsBusy(true);
     try {
@@ -908,7 +923,15 @@ function App() {
           </ol>
         )}
         {networkTraceReport && networkTraceReport.observation_markdown.trim() && (
-          <pre className="trace-observation-markdown">{networkTraceReport.observation_markdown}</pre>
+          <div className="trace-observation-markdown-panel">
+            <div className="trace-observation-markdown-actions">
+              <span>観測メモMarkdown</span>
+              <button type="button" disabled={isBusy} onClick={copyNetworkTraceMarkdown}>
+                コピー
+              </button>
+            </div>
+            <pre className="trace-observation-markdown">{networkTraceReport.observation_markdown}</pre>
+          </div>
         )}
         {networkTraceReport && networkTraceReport.candidates.length > 0 && (
           <ol className="trace-network-candidates">
