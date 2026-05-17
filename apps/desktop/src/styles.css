@@ -121,7 +121,7 @@ select {
   opacity: 0.55;
 }
 
-.trace-capture-row {
+.trace-network-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -130,8 +130,8 @@ select {
   padding-top: 10px;
 }
 
-.trace-capture-row button,
-.trace-capture-row input {
+.trace-network-row button,
+.trace-network-row input {
   height: 32px;
   border: 1px solid #c9ced6;
   border-radius: 6px;
@@ -141,7 +141,7 @@ select {
   font-size: 13px;
 }
 
-.trace-capture-row label {
+.trace-network-row label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -149,45 +149,43 @@ select {
   font-size: 12px;
 }
 
-.trace-capture-row input {
-  width: 132px;
-  min-width: 0;
+.network-trace-path-control {
+  min-width: min(520px, 100%);
 }
 
-.trace-service-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.trace-network-row input {
+  width: min(360px, 58vw);
+  min-width: 220px;
 }
 
-.trace-service-group button.active {
-  border-color: #2458c2;
-  background: #e8f0ff;
-  color: #17408f;
-}
-
-.trace-capture-hosts {
+.trace-network-summary {
   color: #384150;
   font-size: 12px;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
-.trace-capture-log {
-  display: flex;
-  flex-wrap: wrap;
+.trace-network-candidates {
+  display: grid;
   gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.trace-capture-log li {
+.trace-network-candidates li {
+  display: grid;
+  grid-template-columns: minmax(72px, auto) minmax(52px, auto) minmax(0, 1fr) minmax(0, auto);
+  gap: 8px;
+  align-items: center;
   border: 1px solid #d8dde5;
   border-radius: 6px;
-  padding: 3px 7px;
+  padding: 6px 8px;
   background: #ffffff;
   color: #4f5663;
   font-size: 12px;
+}
+
+.trace-network-candidates code {
   overflow-wrap: anywhere;
 }
 

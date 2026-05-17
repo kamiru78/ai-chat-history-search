@@ -12,7 +12,7 @@ ChatGPT、Claude、Gemini の会話履歴を、サービス横断で検索でき
 - 検索データは原則としてローカルに保存する。
 - 初期MVPではデスクトップアプリ単体で成立させる。
 - 公式エクスポート取り込みは、利用できるアカウントでは有効な補助導線として扱うが、唯一の本文取得手段にはしない。
-- 継続的な本文取得は、後続フェーズでブラウザ拡張機能、ユーザー開始型のbrowser trace capture、将来の公式管理者API/監査エクスポート取り込みをcapture adapterとして追加して実現する。
+- 継続的な本文取得は、後続フェーズでブラウザ拡張機能、browser-traceによるWeb UI通信解析、将来の公式管理者API/監査エクスポート取り込みをcapture adapterとして追加して実現する。
 - 過去の全会話を無制限に自動取得せず、ユーザーが明示的に対象サービス、対象アカウント、取得方式を選んだ範囲だけをインデックスする。
 - ChatGPT / Claude / Gemini 以外のページにはアクセスしない設計にする。
 
@@ -22,7 +22,7 @@ ChatGPT、Claude、Gemini はそれぞれ独自の履歴検索機能を持つが
 
 また、各サービスのデータエクスポート機能を使えば会話本文を取得できる場合があるが、手動操作が必要であり、継続利用には向かない。さらに、Business/Enterprise系アカウントでは通常の個人向けエクスポートが使えない、または管理者・契約プラン・監査APIに依存するケースがある。
 
-加えて、各サービスのデスクトップアプリやモバイルアプリで利用した履歴は、ブラウザ履歴DBに残らない。ブラウザ拡張機能だけでもネイティブアプリ内の会話本文は取得できないため、取得経路を「ブラウザ履歴」「公式エクスポート」「WebページDOM」「ユーザー操作に同期したbrowser trace」「公式管理者API/監査エクスポート」「アプリローカルデータ調査」に分けて扱う必要がある。
+加えて、各サービスのデスクトップアプリやモバイルアプリで利用した履歴は、ブラウザ履歴DBに残らない。ブラウザ拡張機能だけでもネイティブアプリ内の会話本文は取得できないため、取得経路を「ブラウザ履歴」「公式エクスポート」「Web UI通信解析」「ブラウザセッション内でのユーザー開始型取得」「公式管理者API/監査エクスポート」「アプリローカルデータ調査」に分けて扱う必要がある。
 
 一方、ブラウザ履歴には会話ページのタイトル、URL、最終訪問時刻が残る。タイトル検索だけであれば、ブラウザ履歴をローカルで読み取り、ChatGPT / Claude / Gemini の会話URLだけを抽出することで、比較的シンプルに横断検索を実現できる。
 
@@ -62,7 +62,8 @@ MVPでは、デスクトップアプリ単体で次を実現する。
 
 - ChatGPT / Claude / Gemini の会話ページだけでcontent scriptを実行する。
 - 表示中の会話本文を抽出する。
-- ユーザーが明示的に開始したbrowser trace captureで、ログイン済みWeb UI上の履歴一覧や会話ページから取得可能な本文を抽出する。
+- browser-traceでログイン済みWeb UIのNetwork通信を観測し、履歴一覧・会話本文取得に使われるAPI候補、レスポンス形状、ページング、認証方式を解析する。
+- 解析したAPI候補を、アプリ本体から直接呼べる公式/安定API、ブラウザセッション内でのみ利用する取得経路、利用しない非公開APIに分類する。
 - 公式エクスポートが利用できるアカウントでは、過去会話本文の補完導線として取り込む。
 - Business/Enterprise系アカウントでは、公式管理者API、監査エクスポート、管理者提供ファイルがある場合だけ専用adapterで取り込む。
 - デスクトップアプリやモバイルアプリ由来の履歴は、公式エクスポート、同期先Web UI、またはユーザーが明示的に提供するローカルデータの調査から扱える範囲を見極める。
@@ -77,7 +78,8 @@ MVPでは、デスクトップアプリ単体で次を実現する。
 
 - 手動エクスポートファイルだけを主方式にすること。
   - ただし、公式エクスポート取り込みは利用可能なアカウントの過去会話本文を補完する明示操作として扱う。
-- ChatGPT / Claude / Gemini の非公開APIを直接叩くこと。
+- ChatGPT / Claude / Gemini の非公開APIを、アプリ本体が資格情報を保存して直接叩くこと。
+  - ただし、browser-traceでWeb UI通信を観測し、公式/非公式の判定、レスポンス形状、取得可能範囲を調査することはスコープに含める。
 - ユーザーの明示開始・停止・対象指定なしに、ログイン済みブラウザをバックグラウンドで自動操作して大量取得すること。
 - セッションCookie、認証トークン、パスワードなどの資格情報を収集・保存すること。
 - 会話本文を外部サーバーに送信すること。
@@ -97,19 +99,19 @@ Phase 2:
   Desktop App + Capture Adapters
     - Browser Extension
     - Official Export Import
-    - User-driven Browser Trace Capture
+    - Browser Trace Network Analysis
     - Admin Export / Audit API Import
     - App-local Data Adapter (research)
 ```
 
-デスクトップアプリを検索本体とし、本文取得はcapture adapterとして分離する。ブラウザ拡張機能はそのうちの1つであり、公式エクスポートやbrowser trace captureだけでは覆えない継続取得を補完する。
+デスクトップアプリを検索本体とし、本文取得はcapture adapterとして分離する。ブラウザ拡張機能はそのうちの1つであり、公式エクスポートやbrowser-trace Network解析だけでは覆えない継続取得を補完する。
 
 理由は次の通り。
 
 - デスクトップアプリなら複数ブラウザ、複数プロファイルを横断しやすい。
 - ローカルDB、検索UI、暗号化、バックアップなどをアプリ側で一元管理できる。
 - 拡張機能に過剰な履歴権限を与えずに済む。
-- 本文取得は対象サイトに限定したcontent script、ユーザー開始型のbrowser trace capture、公式/管理者提供データの取り込みを使い分けられる。
+- 本文取得は対象サイトに限定したcontent script、browser-traceで判明した許可可能な取得経路、公式/管理者提供データの取り込みを使い分けられる。
 - 将来、拡張機能なしのタイトル検索/公式エクスポート取り込みモード、拡張機能ありの継続的な本文取得モード、Enterprise向けの管理者提供データ取り込みモードを併存できる。
 
 ## 6. 必要な追加調査
@@ -265,20 +267,20 @@ Gemini:
 - デスクトップアプリがローカルに保持するキャッシュや設定を、利用規約とユーザー同意の範囲で取り込めるか
 - モバイルアプリ内部データを直接読むのではなく、同期済みWeb UIや公式エクスポートから補完できるか
 
-### 6.9 Browser Trace Capture
+### 6.9 Browser Trace Network API Analysis
 
-browser trace captureは、本番アプリの隠れたスクレイピング機能ではなく、ユーザーが明示的に開始する取得セッションとして設計する。目的は、公式エクスポートが使えないアカウントや、ブラウザ拡張だけでは初回の過去会話補完が弱いケースを補うこと。
+browser-traceは、本番アプリの隠れたスクレイピング機能ではなく、Web UIが利用しているNetwork通信を観測し、履歴取得API候補を調査するための解析工程として扱う。目的は、公式エクスポートが使えないアカウントや、ブラウザ拡張だけでは初回の過去会話補完が弱いケースで、どの取得経路が安全かを見極めること。
 
 調査項目:
 
-- ユーザーが開いている対象ドメインだけに操作対象を限定する方法
-- 履歴一覧ページから会話URLを列挙できる範囲
-- 会話ページを開いた時点でDOMに存在する本文の抽出方法
-- 遅延ロードや仮想スクロールで、未表示本文をどうpartial扱いにするか
-- 取得件数、取得間隔、停止ボタン、エラー表示などの安全装置
-- headless実行やバックグラウンド大量取得を避け、ユーザーに画面上の進行を見せるUI
-- 認証Cookie、ローカルストレージ、アクセストークンを保存しない保証
-- DOM extractorの回帰検証にbrowser traceを使う開発フロー
+- ChatGPT / Claude / Gemini のWeb UIが履歴一覧取得に使うAPI候補
+- 会話本文取得API候補、リクエスト/レスポンス形状、ページング方式
+- XHR / fetch / WebSocket / Server-Sent Events のどれで本文が流れるか
+- Cookie、CSRF、Bearer token、署名付きヘッダーなど認証方式の分類
+- API候補が公式/公開APIか、Web UI内部の非公開APIかの判定
+- アプリ本体から直接呼べるか、ブラウザセッション内でのみ扱うべきか、利用しないべきかの判定
+- セッションCookie、認証トークン、パスワードなどの資格情報を保存しない保証
+- browser-traceのCDP Network出力を、サービス別API候補レポートに変換する開発フロー
 
 ## 7. 設計
 
@@ -312,7 +314,7 @@ browser trace captureは、本番アプリの隠れたスクレイピング機�
 | Browser History Scan    |          | Capture Normalizer     |
 | Official Export Import  |  ----->  | Local Receiver         |
 | Browser Extension       |          | SQLite / FTS           |
-| Browser Trace Capture   |          | Search UI              |
+| Browser Trace Analysis  |          | Search UI              |
 | Admin Export Import     |          | Data Deletion / Policy |
 | App-local Data Adapter  |          +------------------------+
 +-------------------------+
@@ -571,7 +573,7 @@ MVPの簡易ランキング:
 
 ## 7.8 本文抽出設計
 
-本文抽出はcapture adapterごとに行い、共通の正規化層で `conversations` / `messages` に保存する。ブラウザ拡張機能のcontent scriptは継続取得向け、browser trace captureはユーザー開始型の過去会話補完向け、公式/管理者エクスポートはファイル取り込み向けに分ける。
+本文抽出はcapture adapterごとに行い、共通の正規化層で `conversations` / `messages` に保存する。ブラウザ拡張機能のcontent scriptは継続取得向け、browser-trace Network解析はWeb UIの履歴取得API候補の調査向け、公式/管理者エクスポートはファイル取り込み向けに分ける。
 
 adapter共通の主な処理:
 
@@ -580,7 +582,7 @@ adapter共通の主な処理:
 - user / assistant / system相当のroleを可能な範囲で判定する。
 - document.title、location.href、会話ID、取得元、取得時刻を同時に送る。
 - ブラウザ拡張機能ではMutationObserverで本文の更新を検知する。
-- browser trace captureではユーザーが見ている履歴一覧や会話ページを順に処理し、取得件数と進行状況を表示する。
+- browser-trace Network解析ではCDPのNetworkイベントから履歴一覧・会話本文取得API候補を抽出し、公式/非公式、認証方式、直接呼び出し可否を評価する。
 - debounce、rate limit、件数上限で過剰送信や過剰アクセスを避ける。
 - 同一会話の重複メッセージをアプリ側で統合する。
 - 本文が未完全な可能性がある場合はcapture_statusをpartialにする。
@@ -623,7 +625,7 @@ adapter共通の主な処理:
 - 公式エクスポートは、アカウント種別や管理者ポリシーによって利用できない場合がある。
 - Enterprise/Business系アカウントでは、通常の個人向けエクスポートではなく、管理者承認や監査APIが必要になる場合がある。
 - デスクトップアプリやモバイルアプリ内だけで発生した履歴は、Web UIへ同期されない限りブラウザ履歴や拡張機能では取得できない。
-- browser trace captureは、ユーザーが明示的に開始し、画面上で開いた範囲を取得する方式に限定する。
+- browser-traceで見つけた非公開APIは、アプリ本体が資格情報を保存して直接叩く方式にはしない。実装する場合は、公式に許可されたAPIか、ユーザーが開いているブラウザセッション内で明示実行する取得経路に限定する。
 
 したがって、本文取得のプロダクト仕様は次のようにする。
 
@@ -648,7 +650,7 @@ adapter共通の主な処理:
 - `<all_urls>` 権限は使わない。
 - `history` 権限は原則使わない。
 - 本文検索を使う場合は明示的にオンにする。
-- browser trace captureはユーザー操作で開始・停止し、対象サービス、対象アカウント、最大取得件数を明示する。
+- browser-trace解析はユーザー操作で開始し、対象サービス、対象アカウント、解析対象runを明示する。
 - 資格情報、Cookie、アクセストークン、パスワードを保存しない。
 - Enterprise/Business系アカウントでは、利用者本人または管理者が許可した取得経路だけを使う。
 
@@ -929,10 +931,11 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] `browser_history` / `official_export` / `browser_extension` / `browser_trace` / `admin_export` / `app_local_data` のsource_typeをDBとUIに反映する。
 - [x] `capture_sources` 相当の取得元管理を追加する。
 - [x] 取得状態を `title_only` / `partial` / `complete` / `failed` で表示できるようにする。
-- [x] browser trace captureの保存入口として、JSON traceファイルを共通Capture保存経路に取り込めるようにする。
-- [x] browser trace captureのPoCを作り、ユーザーが開いたChatGPT / Claude / GeminiのWeb UIから本文を抽出できる範囲を検証する。
-  - 現時点では、デスクトップアプリで生成した一時スクリプトをユーザーが対象ページ上で明示実行し、表示中またはユーザー操作で遷移した会話だけをJSON traceとして保存する。
-- [x] browser trace captureには、対象サービス、対象アカウント、最大取得件数、停止ボタン、取得ログを必須にする。
+- [x] browser-trace由来の正規化JSONファイルを共通Capture保存経路に取り込めるようにする。
+- [x] browser-traceのCDP Network出力から、ChatGPT / Claude / Geminiの履歴取得API候補を抽出する解析PoCを作る。
+- [ ] browser-traceで実際のChatGPT / Claude / Gemini Web UI操作を観測し、履歴一覧API、会話本文API、ページング、認証方式をサービス別に記録する。
+- [ ] 解析したAPI候補を、公式/安定API、ブラウザセッション内限定、利用しない非公開APIに分類する。
+- [ ] 直接API adapterを実装する場合の認証方式を決める。アプリ本体がCookie/トークンを保存する方式は避ける。
 - [ ] Enterprise/Business系アカウント向けに、公式管理者API/監査エクスポート/管理者提供ファイルの取り込み可能性を調査する。
 - [ ] デスクトップアプリやモバイルアプリ由来の履歴がWeb UIまたは公式エクスポートに同期される範囲を調査する。
 
@@ -1058,15 +1061,15 @@ MVP完了条件:
 
 - DOMから本文を抽出する行為がサービスやストアのポリシー上問題視される可能性がある。
 - 拡張機能が会話本文を扱うため審査が厳しくなる可能性がある。
-- browser trace captureが、ユーザー同意のない自動スクレイピングに見える可能性がある。
+- Web UI内部APIを直接呼ぶ実装が、ユーザー同意のない自動スクレイピングや規約違反に見える可能性がある。
 - Enterprise/Business系アカウントでは、個人ユーザーの同意だけでは取得権限が不十分な場合がある。
 
 対策:
 
-- 非公開APIを使わない。
+- 非公開APIをアプリ本体から資格情報付きで直接呼ぶ実装は避ける。browser-traceで見つけたAPIは、公式/非公式、認証方式、許可可能性を判定してから扱う。
 - ユーザーの明示開始・停止・対象指定のない自動大量取得を避ける。
 - ユーザーが開いたページ、ユーザーが提供したファイル、または管理者が許可した公式経路だけを対象にする。
-- browser trace captureはheadless/background実行にせず、進行状況と停止手段を画面に出す。
+- browser-traceを使う調査はheadless/background大量取得にせず、ユーザーが明示した対象サービスとrunだけを解析する。
 - 資格情報、Cookie、アクセストークン、パスワードを保存しない。
 - 権限とデータ利用を明確に説明する。
 - 初期版はタイトル検索に限定して配布リスクを下げる。
@@ -1096,7 +1099,7 @@ Milestone 7:
   検索品質、キーボード操作、メニューバー/タスクトレイ常駐
 
 Milestone 8:
-  Capture Adapter基盤、browser trace capture PoC、Enterprise/Business取得経路調査
+  Capture Adapter基盤、browser-trace Network解析PoC、Enterprise/Business取得経路調査
 
 Milestone 9:
   配布・署名・プライバシー説明整備
@@ -1141,11 +1144,11 @@ Output:
 - MVPのブラウザ履歴スキャンはタイトル検索を基本にする。
 - ブラウザ履歴DBをローカルで読む。
 - 公式エクスポート取り込みは高優先の補助導線として実装するが、唯一の本文取得方式にはしない。
-- 本文取得はcapture adapterとして分離し、ブラウザ拡張機能、browser trace capture、管理者提供データ取り込みを追加できる構成にする。
+- 本文取得はcapture adapterとして分離し、ブラウザ拡張機能、browser-trace Network解析で判明した取得経路、管理者提供データ取り込みを追加できる構成にする。
 - DBはSQLiteにする。
 - 検索はSQLite FTS5から始める。
 - 継続的な本文取得は拡張機能を追加して実装する。
-- 過去会話の補完は公式エクスポート、ユーザー開始型browser trace capture、公式管理者API/監査エクスポート取り込みを使い分ける。
+- 過去会話の補完は公式エクスポート、browser-trace Network解析で安全性を確認した取得経路、公式管理者API/監査エクスポート取り込みを使い分ける。
 - 本文はユーザーまたは管理者が明示的に許可した範囲だけ保存する。
 - ユーザー同意なしのバックグラウンド大量取得は避ける。
 - 拡張機能は対象AIサービスのドメインだけに限定する。

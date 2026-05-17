@@ -1,9 +1,9 @@
 use ai_chat_history_core::{
-    default_database_path, import_browser_trace_file, import_official_export_file,
-    preview_browser_trace_file, preview_official_export_file, scan_browser_history,
-    CaptureImportSummary, ConnectionOptions, ConversationStore, IndexStatus,
-    OfficialImportBodyDeleteResult, OfficialImportSummary, RetentionCleanupResult, ScanOptions,
-    SearchFilters, SearchResult, Service,
+    analyze_browser_trace_network_path, default_database_path, import_browser_trace_file,
+    import_official_export_file, preview_browser_trace_file, preview_official_export_file,
+    scan_browser_history, BrowserTraceNetworkReport, CaptureImportSummary, ConnectionOptions,
+    ConversationStore, IndexStatus, OfficialImportBodyDeleteResult, OfficialImportSummary,
+    RetentionCleanupResult, ScanOptions, SearchFilters, SearchResult, Service,
 };
 use serde::Serialize;
 use std::{
@@ -20,9 +20,6 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 const MENU_SHOW: &str = "show";
 const MENU_QUIT: &str = "quit";
-const BROWSER_TRACE_CAPTURE_SCRIPT: &str = include_str!("browser_trace_capture.js");
-const MAX_TRACE_CONVERSATIONS: u32 = 100;
-const MAX_TRACE_MESSAGES_PER_CONVERSATION: u32 = 1_000;
 
 #[derive(Debug, Serialize)]
 struct ScanResponse {
@@ -90,19 +87,9 @@ struct BrowserTracePreviewResponse {
 }
 
 #[derive(Debug, Serialize)]
-struct BrowserTraceCaptureScriptResponse {
-    script: String,
-    target_hosts: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BrowserTraceCaptureScriptConfig {
-    service: String,
-    account_label: String,
-    workspace_label: String,
-    max_conversations: u32,
-    max_messages_per_conversation: u32,
+struct BrowserTraceNetworkAnalysisResponse {
+    #[serde(flatten)]
+    report: BrowserTraceNetworkReport,
 }
 
 #[derive(Debug, Serialize)]
@@ -307,23 +294,6 @@ fn preview_browser_trace(path: String) -> Result<BrowserTracePreviewResponse, St
 }
 
 #[tauri::command]
-fn build_browser_trace_capture_script(
-    service: String,
-    account_label: String,
-    workspace_label: String,
-    max_conversations: u32,
-    max_messages_per_conversation: u32,
-) -> Result<BrowserTraceCaptureScriptResponse, String> {
-    build_browser_trace_capture_script_response(
-        &service,
-        &account_label,
-        &workspace_label,
-        max_conversations,
-        max_messages_per_conversation,
-    )
-}
-
-#[tauri::command]
 fn delete_official_import_bodies() -> Result<DeleteOfficialImportBodiesResponse, String> {
     let database_path = default_database_path();
     let store = ConversationStore::open(&ConnectionOptions {
@@ -338,6 +308,23 @@ fn delete_official_import_bodies() -> Result<DeleteOfficialImportBodiesResponse,
         database_path: database_path.display().to_string(),
         result,
     })
+}
+
+#[tauri::command]
+fn analyze_browser_trace_network(
+    path: String,
+) -> Result<BrowserTraceNetworkAnalysisResponse, String> {
+    let trace_path = expand_user_path(path.trim())?;
+    if !trace_path.exists() {
+        return Err(format!(
+            "browser trace network path does not exist: {}",
+            trace_path.display()
+        ));
+    }
+
+    let report =
+        analyze_browser_trace_network_path(&trace_path).map_err(|error| error.to_string())?;
+    Ok(BrowserTraceNetworkAnalysisResponse { report })
 }
 
 fn validate_retention_days(days: i64) -> Result<i64, String> {
@@ -402,73 +389,6 @@ fn clean_filter_values(values: Vec<String>) -> Vec<String> {
             }
             acc
         })
-}
-
-fn build_browser_trace_capture_script_response(
-    service: &str,
-    account_label: &str,
-    workspace_label: &str,
-    max_conversations: u32,
-    max_messages_per_conversation: u32,
-) -> Result<BrowserTraceCaptureScriptResponse, String> {
-    let service = Service::from_str(service.trim())
-        .ok_or_else(|| format!("unknown browser trace service: {service}"))?;
-    validate_capture_limit(
-        "max conversations",
-        max_conversations,
-        MAX_TRACE_CONVERSATIONS,
-    )?;
-    validate_capture_limit(
-        "max messages per conversation",
-        max_messages_per_conversation,
-        MAX_TRACE_MESSAGES_PER_CONVERSATION,
-    )?;
-
-    let config = BrowserTraceCaptureScriptConfig {
-        service: service.as_str().to_owned(),
-        account_label: clean_capture_label(account_label)
-            .unwrap_or_else(|| "Browser trace".to_owned()),
-        workspace_label: clean_capture_label(workspace_label)
-            .unwrap_or_else(|| service.display_name().to_owned()),
-        max_conversations,
-        max_messages_per_conversation,
-    };
-    let config_json = serde_json::to_string(&config).map_err(|error| error.to_string())?;
-    let script =
-        BROWSER_TRACE_CAPTURE_SCRIPT.replace("__AI_CHAT_HISTORY_TRACE_CONFIG__", &config_json);
-
-    Ok(BrowserTraceCaptureScriptResponse {
-        script,
-        target_hosts: target_hosts_for_service(service)
-            .iter()
-            .map(|host| (*host).to_owned())
-            .collect(),
-    })
-}
-
-fn validate_capture_limit(name: &str, value: u32, max: u32) -> Result<(), String> {
-    if value == 0 || value > max {
-        Err(format!("{name} must be between 1 and {max}"))
-    } else {
-        Ok(())
-    }
-}
-
-fn clean_capture_label(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.chars().take(120).collect())
-    }
-}
-
-fn target_hosts_for_service(service: Service) -> &'static [&'static str] {
-    match service {
-        Service::ChatGpt => &["chatgpt.com", "chat.openai.com"],
-        Service::Claude => &["claude.ai"],
-        Service::Gemini => &["gemini.google.com"],
-    }
 }
 
 fn remove_database_files(database_path: &Path) -> Result<Vec<PathBuf>, String> {
@@ -567,7 +487,7 @@ fn main() {
             preview_official_export,
             import_browser_trace,
             preview_browser_trace,
-            build_browser_trace_capture_script,
+            analyze_browser_trace_network,
             delete_official_import_bodies,
             open_conversation_url
         ])
@@ -765,36 +685,5 @@ mod tests {
         let _ = fs::remove_file(&base);
         let _ = fs::remove_file(&wal);
         let _ = fs::remove_file(&shm);
-    }
-
-    #[test]
-    fn browser_trace_capture_script_injects_config_and_target_hosts() {
-        let response =
-            build_browser_trace_capture_script_response("chatgpt", " Work ", "", 5, 12).unwrap();
-
-        assert!(response.script.contains("\"service\":\"chatgpt\""));
-        assert!(response.script.contains("\"accountLabel\":\"Work\""));
-        assert!(response.script.contains("\"workspaceLabel\":\"ChatGPT\""));
-        assert!(response.script.contains("\"maxConversations\":5"));
-        assert!(!response.script.contains("__AI_CHAT_HISTORY_TRACE_CONFIG__"));
-        assert_eq!(
-            response.target_hosts,
-            vec!["chatgpt.com".to_owned(), "chat.openai.com".to_owned()]
-        );
-    }
-
-    #[test]
-    fn browser_trace_capture_script_rejects_unknown_service_and_unsafe_limits() {
-        assert!(build_browser_trace_capture_script_response("unknown", "", "", 1, 1).is_err());
-        assert!(build_browser_trace_capture_script_response("claude", "", "", 0, 1).is_err());
-        assert!(build_browser_trace_capture_script_response("gemini", "", "", 1, 0).is_err());
-        assert!(build_browser_trace_capture_script_response(
-            "chatgpt",
-            "",
-            "",
-            MAX_TRACE_CONVERSATIONS + 1,
-            1,
-        )
-        .is_err());
     }
 }

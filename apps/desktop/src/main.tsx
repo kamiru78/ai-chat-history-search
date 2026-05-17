@@ -82,9 +82,24 @@ type BrowserTracePreviewResponse = {
   messages_replaced: number;
 };
 
-type BrowserTraceCaptureScriptResponse = {
-  script: string;
-  target_hosts: string[];
+type BrowserTraceNetworkCandidate = {
+  service: Service;
+  method: string;
+  url: string;
+  host: string;
+  path: string;
+  status: number | null;
+  resource_type: string | null;
+  mime_type: string | null;
+  request_id: string | null;
+  likelihood: string;
+  evidence: string[];
+};
+
+type BrowserTraceNetworkAnalysisResponse = {
+  files_analyzed: number;
+  requests_analyzed: number;
+  candidates: BrowserTraceNetworkCandidate[];
 };
 
 type DeleteOfficialImportBodiesResponse = {
@@ -159,13 +174,9 @@ function App() {
   const [browserTracePath, setBrowserTracePath] = useState("");
   const [browserTracePreview, setBrowserTracePreview] =
     useState<BrowserTracePreviewResponse | null>(null);
-  const [traceCaptureService, setTraceCaptureService] = useState<Service>("chatgpt");
-  const [traceCaptureAccountLabel, setTraceCaptureAccountLabel] = useState("");
-  const [traceCaptureWorkspaceLabel, setTraceCaptureWorkspaceLabel] = useState("");
-  const [traceCaptureMaxConversations, setTraceCaptureMaxConversations] = useState("10");
-  const [traceCaptureMaxMessages, setTraceCaptureMaxMessages] = useState("200");
-  const [traceCaptureHosts, setTraceCaptureHosts] = useState<string[]>([]);
-  const [traceCaptureLog, setTraceCaptureLog] = useState<string[]>([]);
+  const [networkTracePath, setNetworkTracePath] = useState("");
+  const [networkTraceReport, setNetworkTraceReport] =
+    useState<BrowserTraceNetworkAnalysisResponse | null>(null);
 
   useEffect(() => {
     void refreshMetadata();
@@ -498,45 +509,50 @@ function App() {
     }
   }
 
-  async function copyBrowserTraceCaptureScript() {
-    const maxConversations = parsePositiveInteger(
-      traceCaptureMaxConversations,
-      "最大会話数",
-    );
-    const maxMessagesPerConversation = parsePositiveInteger(
-      traceCaptureMaxMessages,
-      "最大本文数",
-    );
-    if (maxConversations === null || maxMessagesPerConversation === null) {
+  async function analyzeNetworkTrace(pathOverride?: string) {
+    const path = (pathOverride ?? networkTracePath).trim();
+    if (!path) {
+      setStatus("browser-traceのrunディレクトリまたはNetwork JSONLパスを入力してください");
       return;
     }
 
     setIsBusy(true);
     try {
-      const response = await invoke<BrowserTraceCaptureScriptResponse>(
-        "build_browser_trace_capture_script",
-        {
-          service: traceCaptureService,
-          accountLabel: traceCaptureAccountLabel,
-          workspaceLabel: traceCaptureWorkspaceLabel,
-          maxConversations,
-          maxMessagesPerConversation,
-        },
+      const response = await invoke<BrowserTraceNetworkAnalysisResponse>(
+        "analyze_browser_trace_network",
+        { path },
       );
-      await writeClipboard(response.script);
-      setTraceCaptureHosts(response.target_hosts);
-      addTraceCaptureLog(
-        `${serviceLabel[traceCaptureService]} / ${formatNumber(
-          maxConversations,
-        )}会話 / ${formatNumber(maxMessagesPerConversation)}本文`,
-      );
+      setNetworkTraceReport(response);
       setStatus(
-        `Browser Trace PoCスクリプトをコピーしました（対象: ${response.target_hosts.join(
-          ", ",
-        )}）`,
+        `Network traceを解析しました（ファイル${formatNumber(
+          response.files_analyzed,
+        )}件、リクエスト${formatNumber(
+          response.requests_analyzed,
+        )}件、API候補${formatNumber(response.candidates.length)}件）`,
       );
     } catch (error) {
-      recordError("Browser Traceスクリプト生成", error);
+      setNetworkTraceReport(null);
+      recordError("Browser Trace Network解析", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function chooseNetworkTraceDirectory() {
+    setIsBusy(true);
+    try {
+      const selectedPath = await open({
+        multiple: false,
+        directory: true,
+      });
+
+      if (typeof selectedPath === "string") {
+        setNetworkTracePath(selectedPath);
+        setNetworkTraceReport(null);
+        await analyzeNetworkTrace(selectedPath);
+      }
+    } catch (error) {
+      recordError("Browser Trace Network選択", error);
     } finally {
       setIsBusy(false);
     }
@@ -633,21 +649,6 @@ function App() {
 
   function toggleBrowser(browser: string) {
     setSelectedBrowsers((current) => toggleValue(current, browser));
-  }
-
-  function parsePositiveInteger(value: string, label: string) {
-    const parsed = Number(value);
-    if (!Number.isInteger(parsed) || parsed < 1) {
-      setStatus(`${label}は1以上の整数を入力してください`);
-      return null;
-    }
-
-    return parsed;
-  }
-
-  function addTraceCaptureLog(message: string) {
-    const occurredAt = new Date().toLocaleTimeString();
-    setTraceCaptureLog((current) => [`${occurredAt} ${message}`, ...current].slice(0, 6));
   }
 
   return (
@@ -781,70 +782,45 @@ function App() {
             DB削除
           </button>
         </div>
-        <div className="trace-capture-row" aria-label="Browser Trace Capture">
-          <div className="trace-service-group" aria-label="Browser Trace対象サービス">
-            {(Object.keys(serviceLabel) as Service[]).map((service) => (
-              <button
-                className={traceCaptureService === service ? "active" : ""}
-                key={service}
-                type="button"
-                disabled={isBusy}
-                onClick={() => {
-                  setTraceCaptureService(service);
-                  setTraceCaptureHosts([]);
-                }}
-              >
-                {serviceLabel[service]}
-              </button>
-            ))}
-          </div>
-          <label>
-            アカウント
+        <div className="trace-network-row" aria-label="Browser Trace Network解析">
+          <label className="network-trace-path-control">
+            Network Trace
             <input
-              value={traceCaptureAccountLabel}
-              onChange={(event) => setTraceCaptureAccountLabel(event.target.value)}
+              value={networkTracePath}
+              onChange={(event) => {
+                setNetworkTracePath(event.target.value);
+                setNetworkTraceReport(null);
+              }}
               disabled={isBusy}
-              placeholder="Work"
+              placeholder="~/.o11y/run-id または requests.jsonl"
             />
           </label>
-          <label>
-            Workspace
-            <input
-              value={traceCaptureWorkspaceLabel}
-              onChange={(event) => setTraceCaptureWorkspaceLabel(event.target.value)}
-              disabled={isBusy}
-              placeholder={serviceLabel[traceCaptureService]}
-            />
-          </label>
-          <label>
-            最大会話
-            <input
-              inputMode="numeric"
-              value={traceCaptureMaxConversations}
-              onChange={(event) => setTraceCaptureMaxConversations(event.target.value)}
-              disabled={isBusy}
-            />
-          </label>
-          <label>
-            最大本文
-            <input
-              inputMode="numeric"
-              value={traceCaptureMaxMessages}
-              onChange={(event) => setTraceCaptureMaxMessages(event.target.value)}
-              disabled={isBusy}
-            />
-          </label>
-          <button type="button" disabled={isBusy} onClick={copyBrowserTraceCaptureScript}>
-            スクリプトコピー
+          <button type="button" disabled={isBusy} onClick={chooseNetworkTraceDirectory}>
+            ディレクトリ
           </button>
-          {traceCaptureHosts.length > 0 && (
-            <span className="trace-capture-hosts">対象 {traceCaptureHosts.join(" / ")}</span>
+          <button type="button" disabled={isBusy} onClick={() => analyzeNetworkTrace()}>
+            解析
+          </button>
+          {networkTraceReport && (
+            <span className="trace-network-summary">
+              {formatNumber(networkTraceReport.candidates.length)}候補 /{" "}
+              {formatNumber(networkTraceReport.requests_analyzed)}リクエスト
+            </span>
           )}
         </div>
-        {traceCaptureLog.length > 0 && (
-          <ol className="trace-capture-log">
-            {traceCaptureLog.map((line) => (
-              <li key={line}>{line}</li>
+        {networkTraceReport && networkTraceReport.candidates.length > 0 && (
+          <ol className="trace-network-candidates">
+            {networkTraceReport.candidates.slice(0, 8).map((candidate) => (
+              <li key={`${candidate.method}-${candidate.url}`}>
+                <strong>{serviceLabel[candidate.service]}</strong>
+                <span>{candidate.method}</span>
+                <code>{candidate.path}</code>
+                <small>
+                  {networkLikelihoodLabel(candidate.likelihood)}
+                  {candidate.status ? ` / ${candidate.status}` : ""}
+                  {candidate.mime_type ? ` / ${candidate.mime_type}` : ""}
+                </small>
+              </li>
             ))}
           </ol>
         )}
@@ -961,6 +937,17 @@ function bucketLabel(label: string) {
   return serviceLabel[label as Service] ?? sourceLabel[label] ?? label;
 }
 
+function networkLikelihoodLabel(value: string) {
+  const labels: Record<string, string> = {
+    history_list: "履歴一覧候補",
+    conversation_detail: "会話本文候補",
+    stream: "生成ストリーム候補",
+    other_api: "API候補",
+  };
+
+  return labels[value] ?? value;
+}
+
 function renderHighlightedText(text: string, query: string) {
   const terms = searchHighlightTerms(query);
   if (terms.length === 0) {
@@ -1004,27 +991,6 @@ function toggleValue<T>(values: T[], value: T) {
   }
 
   return [...values, value];
-}
-
-async function writeClipboard(value: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(value);
-    return;
-  }
-
-  const textarea = document.createElement("textarea");
-  textarea.value = value;
-  textarea.setAttribute("readonly", "true");
-  textarea.style.position = "fixed";
-  textarea.style.left = "-9999px";
-  document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-
-  if (!copied) {
-    throw new Error("クリップボードにコピーできませんでした");
-  }
 }
 
 function formatNumber(value: number) {
