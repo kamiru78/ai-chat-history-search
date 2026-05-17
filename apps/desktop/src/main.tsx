@@ -110,9 +110,21 @@ type BrowserTraceNetworkBucket = {
   count: number;
 };
 
+type BrowserTraceNetworkServiceSummary = {
+  service: Service;
+  candidates: number;
+  history_list_candidates: number;
+  conversation_detail_candidates: number;
+  stream_candidates: number;
+  browser_session_only_candidates: number;
+  investigate_before_use_candidates: number;
+  do_not_call_directly_candidates: number;
+};
+
 type BrowserTraceNetworkAnalysisResponse = {
   files_analyzed: number;
   requests_analyzed: number;
+  service_summaries: BrowserTraceNetworkServiceSummary[];
   policy_buckets: BrowserTraceNetworkBucket[];
   candidates: BrowserTraceNetworkCandidate[];
 };
@@ -828,6 +840,26 @@ function App() {
             </span>
           )}
         </div>
+        {networkTraceReport && networkTraceReport.service_summaries.length > 0 && (
+          <ol className="trace-service-summaries">
+            {networkTraceReport.service_summaries.map((summary) => (
+              <li key={summary.service}>
+                <strong>{serviceLabel[summary.service]}</strong>
+                <span>
+                  候補 {formatNumber(summary.candidates)} / 履歴{" "}
+                  {formatNumber(summary.history_list_candidates)} / 本文{" "}
+                  {formatNumber(summary.conversation_detail_candidates)} / stream{" "}
+                  {formatNumber(summary.stream_candidates)}
+                </span>
+                <small>
+                  セッション限定 {formatNumber(summary.browser_session_only_candidates)} / 要調査{" "}
+                  {formatNumber(summary.investigate_before_use_candidates)} / 直接利用しない{" "}
+                  {formatNumber(summary.do_not_call_directly_candidates)}
+                </small>
+              </li>
+            ))}
+          </ol>
+        )}
         {networkTraceReport && networkTraceReport.candidates.length > 0 && (
           <ol className="trace-network-candidates">
             {networkTraceReport.candidates.slice(0, 8).map((candidate) => (

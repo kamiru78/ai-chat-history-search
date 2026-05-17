@@ -164,6 +164,34 @@ select {
   white-space: nowrap;
 }
 
+.trace-service-summaries {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trace-service-summaries li {
+  display: grid;
+  gap: 2px;
+  border: 1px solid #d8dde5;
+  border-radius: 6px;
+  padding: 7px 8px;
+  background: #ffffff;
+  color: #4f5663;
+  font-size: 12px;
+}
+
+.trace-service-summaries strong {
+  color: #202124;
+}
+
+.trace-service-summaries small {
+  color: #6b7280;
+}
+
 .trace-network-candidates {
   display: grid;
   gap: 6px;

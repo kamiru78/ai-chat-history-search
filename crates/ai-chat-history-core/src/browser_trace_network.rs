@@ -15,8 +15,21 @@ use crate::service::Service;
 pub struct BrowserTraceNetworkReport {
     pub files_analyzed: usize,
     pub requests_analyzed: usize,
+    pub service_summaries: Vec<BrowserTraceNetworkServiceSummary>,
     pub policy_buckets: Vec<BrowserTraceNetworkBucket>,
     pub candidates: Vec<BrowserTraceNetworkCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowserTraceNetworkServiceSummary {
+    pub service: Service,
+    pub candidates: usize,
+    pub history_list_candidates: usize,
+    pub conversation_detail_candidates: usize,
+    pub stream_candidates: usize,
+    pub browser_session_only_candidates: usize,
+    pub investigate_before_use_candidates: usize,
+    pub do_not_call_directly_candidates: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,6 +167,7 @@ fn analyze_network_trace_files(files: &[PathBuf]) -> Result<BrowserTraceNetworkR
     Ok(BrowserTraceNetworkReport {
         files_analyzed: files.len(),
         requests_analyzed,
+        service_summaries: service_summaries(&candidates),
         policy_buckets: policy_buckets(&candidates),
         candidates,
     })
@@ -555,6 +569,52 @@ fn policy_buckets(candidates: &[BrowserTraceNetworkCandidate]) -> Vec<BrowserTra
     buckets
 }
 
+fn service_summaries(
+    candidates: &[BrowserTraceNetworkCandidate],
+) -> Vec<BrowserTraceNetworkServiceSummary> {
+    [Service::ChatGpt, Service::Claude, Service::Gemini]
+        .into_iter()
+        .filter_map(|service| {
+            let service_candidates = candidates
+                .iter()
+                .filter(|candidate| candidate.service == service)
+                .collect::<Vec<_>>();
+            if service_candidates.is_empty() {
+                return None;
+            }
+
+            Some(BrowserTraceNetworkServiceSummary {
+                service,
+                candidates: service_candidates.len(),
+                history_list_candidates: service_candidates
+                    .iter()
+                    .filter(|candidate| candidate.likelihood == "history_list")
+                    .count(),
+                conversation_detail_candidates: service_candidates
+                    .iter()
+                    .filter(|candidate| candidate.likelihood == "conversation_detail")
+                    .count(),
+                stream_candidates: service_candidates
+                    .iter()
+                    .filter(|candidate| candidate.likelihood == "stream")
+                    .count(),
+                browser_session_only_candidates: service_candidates
+                    .iter()
+                    .filter(|candidate| candidate.integration_policy == "browser_session_only")
+                    .count(),
+                investigate_before_use_candidates: service_candidates
+                    .iter()
+                    .filter(|candidate| candidate.integration_policy == "investigate_before_use")
+                    .count(),
+                do_not_call_directly_candidates: service_candidates
+                    .iter()
+                    .filter(|candidate| candidate.integration_policy == "do_not_call_directly")
+                    .count(),
+            })
+        })
+        .collect()
+}
+
 fn transport(method: &str, resource_type: Option<&str>, mime_type: Option<&str>) -> String {
     let resource_type = resource_type.unwrap_or_default();
     let mime_type = mime_type.unwrap_or_default();
@@ -789,6 +849,19 @@ mod tests {
         assert_eq!(report.files_analyzed, 2);
         assert_eq!(report.requests_analyzed, 2);
         assert_eq!(
+            report.service_summaries,
+            vec![BrowserTraceNetworkServiceSummary {
+                service: Service::ChatGpt,
+                candidates: 1,
+                history_list_candidates: 1,
+                conversation_detail_candidates: 0,
+                stream_candidates: 0,
+                browser_session_only_candidates: 1,
+                investigate_before_use_candidates: 0,
+                do_not_call_directly_candidates: 0,
+            }]
+        );
+        assert_eq!(
             report.policy_buckets,
             vec![BrowserTraceNetworkBucket {
                 label: "browser_session_only".to_owned(),
@@ -845,6 +918,16 @@ mod tests {
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.candidates[0].service, Service::Claude);
         assert_eq!(report.candidates[0].likelihood, "conversation_detail");
+        assert_eq!(report.service_summaries.len(), 1);
+        assert_eq!(report.service_summaries[0].service, Service::Claude);
+        assert_eq!(
+            report.service_summaries[0].conversation_detail_candidates,
+            1
+        );
+        assert_eq!(
+            report.service_summaries[0].investigate_before_use_candidates,
+            1
+        );
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
@@ -867,6 +950,12 @@ mod tests {
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.candidates[0].likelihood, "stream");
         assert_eq!(report.candidates[0].api_family, "streaming_http");
+        assert_eq!(report.service_summaries.len(), 1);
+        assert_eq!(report.service_summaries[0].stream_candidates, 1);
+        assert_eq!(
+            report.service_summaries[0].do_not_call_directly_candidates,
+            1
+        );
         assert_eq!(
             report.candidates[0].integration_policy,
             "do_not_call_directly"

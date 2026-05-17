@@ -11,6 +11,7 @@ pub use browser::{scan_browser_history, BrowserProfile, ScanOptions, ScanSummary
 pub use browser_trace::{import_browser_trace_file, preview_browser_trace_file};
 pub use browser_trace_network::{
     analyze_browser_trace_network_path, BrowserTraceNetworkCandidate, BrowserTraceNetworkReport,
+    BrowserTraceNetworkServiceSummary,
 };
 pub use db::{default_database_path, ConnectionOptions, ConversationStore};
 pub use model::{
