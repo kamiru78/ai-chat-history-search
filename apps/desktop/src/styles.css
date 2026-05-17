@@ -308,6 +308,10 @@ select {
   overflow-wrap: anywhere;
 }
 
+.trace-network-candidates small {
+  overflow-wrap: anywhere;
+}
+
 .filter-row {
   display: grid;
   grid-template-columns: minmax(0, auto) minmax(0, 1fr);

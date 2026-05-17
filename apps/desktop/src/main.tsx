@@ -949,6 +949,9 @@ function App() {
                   {candidate.pagination_indicators.length > 0
                     ? ` / ${candidate.pagination_indicators.join(", ")}`
                     : ""}
+                  {candidate.policy_reasons.length > 0
+                    ? ` / 理由: ${candidate.policy_reasons.map(networkPolicyReasonLabel).join(", ")}`
+                    : ""}
                   {candidate.status ? ` / ${candidate.status}` : ""}
                   {candidate.mime_type ? ` / ${candidate.mime_type}` : ""}
                 </small>
@@ -1095,6 +1098,20 @@ function networkPolicyLabel(value: string) {
     browser_session_only: "ブラウザセッション内限定",
     investigate_before_use: "要調査",
     do_not_call_directly: "直接利用しない",
+  };
+
+  return labels[value] ?? value;
+}
+
+function networkPolicyReasonLabel(value: string) {
+  const labels: Record<string, string> = {
+    auth_not_observed_in_trace: "認証未観測",
+    generation_or_streaming_endpoint: "生成/stream系",
+    requires_user_web_session: "ユーザーWebセッション必須",
+    session_bound_auth: "セッション認証依存",
+    session_bound_stream: "セッション認証stream",
+    streaming_endpoint: "stream endpoint",
+    web_ui_internal_path: "Web UI内部API",
   };
 
   return labels[value] ?? value;
