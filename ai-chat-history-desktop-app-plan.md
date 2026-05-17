@@ -939,8 +939,8 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] 実観測ログからサービス別の代表endpoint、認証方式、ページング手掛かり、未観測項目を観測メモとして生成する。
 - [x] 観測メモをMarkdownとして生成し、調査ログや計画メモに転記しやすくする。
 - [x] 観測メモMarkdownをデスクトップUIからコピーできるようにする。
-- [ ] browser-traceで実際のChatGPT / Claude / Gemini Web UI操作を観測し、履歴一覧API、会話本文API、ページング、認証方式をサービス別に記録する。
-- [ ] 実観測結果をもとに、公式/安定APIとして扱える候補があるか確認する。
+- [x] browser-traceで実際のChatGPT / Claude / Gemini Web UI操作を観測し、履歴一覧API、会話本文API、ページング、認証方式をサービス別に記録する。
+- [x] 実観測結果をもとに、公式/安定APIとして扱える候補があるか確認する。
 - [ ] 直接API adapterを実装する場合の認証方式を決める。アプリ本体がCookie/トークンを保存する方式は避ける。
 - [ ] Enterprise/Business系アカウント向けに、公式管理者API/監査エクスポート/管理者提供ファイルの取り込み可能性を調査する。
 - [ ] デスクトップアプリやモバイルアプリ由来の履歴がWeb UIまたは公式エクスポートに同期される範囲を調査する。
@@ -1003,8 +1003,53 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 実観測結果貼り付け欄:
 
 ```md
-<!-- Network Trace UI の「観測メモMarkdown」をここに貼る -->
+# Browser Trace Network Observation
+
+- files_analyzed: 74
+- requests_analyzed: 5826
+- policy_buckets: browser_session_only=119, investigate_before_use=299, do_not_call_directly=20
+
+## ChatGPT
+
+- candidates: total=132, history_list=17, conversation_detail=7, generation_stream=3
+- policies: browser_session_only=119, investigate_before_use=10, do_not_call_directly=3
+- auth: authorization_header, token_header, service_session_header
+- pagination: offset:offset, limit:limit, cursor:cursor
+- notes: generation_or_streaming_endpoint_present
+- history_list: GET `https://chatgpt.com/backend-api/conversations?offset&limit&order&is_archived&is_starred` (transport=fetch, api_family=rest, policy=browser_session_only, risk=session_bound_auth, status=200, mime=application/json, pagination=offset:offset, limit:limit, request_shape=none)
+- conversation_detail: POST `https://chatgpt.com/backend-api/conversation/init` (transport=fetch, api_family=rest, policy=browser_session_only, risk=session_bound_auth, status=200, mime=application/json, pagination=none, request_shape=none)
+- generation_stream: GET `https://chatgpt.com/backend-api/conversation/{id}/stream_status` (transport=fetch, api_family=rest, policy=do_not_call_directly, risk=session_bound_auth, status=200, mime=application/json, pagination=none, request_shape=none)
+
+## Claude
+
+- candidates: total=282, history_list=13, conversation_detail=5, generation_stream=16
+- policies: browser_session_only=0, investigate_before_use=266, do_not_call_directly=16
+- auth: none
+- pagination: limit:limit, offset:offset
+- notes: generation_or_streaming_endpoint_present, auth_not_observed
+- history_list: GET `https://claude.ai/api/organizations/{id}/{id}?limit&offset&consistency` (transport=fetch, api_family=rest, policy=investigate_before_use, risk=unknown_no_auth_seen, status=200, mime=application/json, pagination=limit:limit, offset:offset, request_shape=none)
+- conversation_detail: POST `https://claude.ai/api/organizations/{id}/chat_conversations/{id}/title` (transport=fetch, api_family=rest, policy=investigate_before_use, risk=unknown_no_auth_seen, status=200, mime=application/json, pagination=none, request_shape=json_body)
+- generation_stream: POST `https://claude.ai/api/organizations/{id}/chat_conversations/{id}/completion` (transport=sse, api_family=streaming_http, policy=do_not_call_directly, risk=unknown_no_auth_seen, status=200, mime=text/event-stream, pagination=none, request_shape=graphql_body)
+
+## Gemini
+
+- candidates: total=24, history_list=0, conversation_detail=0, generation_stream=1
+- policies: browser_session_only=0, investigate_before_use=23, do_not_call_directly=1
+- auth: none
+- pagination: none
+- notes: history_list_not_observed, conversation_detail_not_observed, generation_or_streaming_endpoint_present, auth_not_observed
+- history_list: not_observed
+- conversation_detail: not_observed
+- generation_stream: POST `https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl&f.sid&hl&_reqid&rt` (transport=xhr, api_family=rest, policy=do_not_call_directly, risk=unknown_no_auth_seen, status=200, mime=application/json, pagination=none, request_shape=form_body)
 ```
+
+実観測後の整理:
+
+- ChatGPT: 履歴一覧は `backend-api/conversations` で `offset` / `limit` / `cursor` 系のページング手掛かりが観測された。認証は `authorization_header` / `token_header` / `service_session_header` を含み、代表候補は `browser_session_only`。アプリ本体からCookieやトークンを保存して直接呼ぶ候補にはしない。
+- Claude: 履歴一覧らしきAPI、会話タイトル系API、completion streamは観測されたが、authがCDPログ上では観測されていない。代表候補は `investigate_before_use` のままにし、公式/安定API扱いにはしない。
+- Gemini: 生成streamは観測されたが、履歴一覧と会話本文取得は未観測。今回のログだけでは本文取得adapter候補を判断できない。
+- 生成stream endpointは全サービスで `do_not_call_directly` を維持し、履歴取得adapterの直接呼び出し候補から除外する。
+- 今回の実観測では、アプリ本体から直接呼べる公式/安定APIとして扱える候補は確認できなかった。当面は公式エクスポート、ブラウザ拡張/DOM capture、管理者提供データ取り込みを優先する。
 
 ## 8.4 Phase 3: 品質改善
 
