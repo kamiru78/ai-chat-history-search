@@ -912,16 +912,23 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] ChatGPT `conversations.json` 形式を取り込む。
 - [x] ChatGPT / Claude / Gemini のJSONを含むzipを走査できるようにする。
 - [x] Claudeの会話JSON形式を取り込む。
-- [x] Gemini Apps Activity / Google Takeout由来のJSONを暫定取り込みする。
+- [x] Gemini Apps Activity / Google Takeout由来のJSONとHTMLを暫定取り込みする。
 - [x] Tauri commandから公式エクスポートファイルを取り込めるようにする。
 - [x] UIに公式エクスポートファイルパス入力と取り込みボタンを追加する。
-- [ ] 実際のChatGPT公式エクスポートzipで `chat.html` / `conversations.json` の同梱状況と形式差分を確認する。
-- [ ] 実際のClaude公式エクスポートzipで形式差分を確認する。
-- [ ] 実際のGemini / Google Takeoutエクスポートで会話単位に復元できる範囲を確認する。
+- [x] 実際のChatGPT公式エクスポートzipで `chat.html` / `conversations.json` の同梱状況と形式差分を確認する。
+- [x] 実際のClaude公式エクスポートzipで形式差分を確認する。
+- [x] 実際のGemini / Google Takeoutエクスポートで会話単位に復元できる範囲を確認する。
 - [x] ファイル選択ダイアログを追加し、パス手入力を不要にする。
 - [x] 取り込み前の件数プレビューを追加する。
 - [x] 公式エクスポート取り込み時の差分更新表示を追加する。
 - [x] 取り込み済み本文だけを削除する導線を追加する。
+
+実エクスポート確認結果（2026-05-17）:
+
+- `/Users/a13681/Downloads/openai.zip`: `chat.html`, `conversations.json`, `library_files.json`, `user.json`, `user_settings.json`, `export_manifest.json`, 添付ファイルを確認。現行parserは `conversations.json` を処理し、preview結果は `files=1`, `conversations=4`, `messages=15`。
+- `/Users/a13681/Downloads/claude.zip`: `users.json`, `projects/*.json`, `memories.json`, `conversations.json` を確認。`conversations.json` は配列で、各会話が `uuid`, `name`, `created_at`, `updated_at`, `chat_messages` を持つ。preview結果は `files=1`, `conversations=336`, `messages=1336`。
+- `/Users/a13681/Downloads/gemini.zip`: Google Takeout形式で、主データは `Takeout/.../Gemini .../*.html`。JSON会話ファイルではなく、`outer-cell` HTML block が985件あり、添付画像/音声/CSVなども同梱される。HTML blockから本文検索用テキストを抽出する暫定parserを追加し、preview結果は `files=1`, `conversations=985`, `messages=985`。
+- Gemini Takeout HTMLには明確なユーザー/assistantロール分離や会話単位のmessage配列がないため、初期実装では1 activity blockを1 conversation / 1 searchable messageとして保存する。添付ファイル名や音声transcriptの個別復元は後続課題。
 
 ## 8.3.2 Phase 2.6: Capture Adapter基盤
 
@@ -942,8 +949,8 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] browser-traceで実際のChatGPT / Claude / Gemini Web UI操作を観測し、履歴一覧API、会話本文API、ページング、認証方式をサービス別に記録する。
 - [x] 実観測結果をもとに、公式/安定APIとして扱える候補があるか確認する。
 - [x] 直接API adapterを実装する場合の認証方式を決める。今回観測したWeb UI内部APIは直接API adapter化せず、アプリ本体がCookie/トークンを保存する方式は採用しない。
-- [ ] Enterprise/Business系アカウント向けに、公式管理者API/監査エクスポート/管理者提供ファイルの取り込み可能性を調査する。
-- [ ] デスクトップアプリやモバイルアプリ由来の履歴がWeb UIまたは公式エクスポートに同期される範囲を調査する。
+- [x] Enterprise/Business系アカウント向けに、公式管理者API/監査エクスポート/管理者提供ファイルの取り込み可能性を調査する。
+- [x] デスクトップアプリやモバイルアプリ由来の履歴がWeb UIまたは公式エクスポートに同期される範囲を調査する。
 
 ### 新セッション引き継ぎ: browser-trace実観測
 
@@ -1059,6 +1066,35 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - Claude: 会話本文取得候補として `GET https://claude.ai/api/organizations/{organization_id}/chat_conversations/{conversation_id}?tree=True&rendering_mode=messages&render_all_tools=true&consistency=strong` を観測した。履歴一覧は `GET /api/organizations/{organization_id}/chat_conversations_v2?limit=30&offset=0&consistency=eventual`、追加読み込みで `offset=30` / `offset=60` を観測した。前回の `POST /title` は本文取得候補から外す。Cookieベース認証が明示ヘッダーに出ていないだけの可能性が高く、`investigate_before_use` のままにする。
 - Gemini: 既存会話表示で `POST https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=hNvQHb&source-path=/app/{conversation_id}` を観測した。`f.req` には `c_{conversation_id}` が含まれるため、会話本文取得候補として扱える可能性がある。履歴スクロールでは `rpcids=MaZiqc` を観測し、`f.req` に件数らしき `20` とページングトークンらしき長い文字列が含まれる。Geminiは単一REST endpointではなく `batchexecute` + RPC ID + form body の解析が必要。
 - 追加観測により、Web UI内部APIの解析可能性は上がった。ただし3サービスとも公式/安定APIとは言えず、アプリ本体が認証情報を保存して直接呼ぶ設計には進めない。実装するなら、ログイン済みブラウザセッション内でユーザー操作に追従して取得するcapture adapter、またはブラウザ拡張/DOM captureを優先する。
+
+Enterprise/Business / アプリ同期調査結果（2026-05-17）:
+
+- ChatGPT:
+  - 個人向けデータエクスポートは会話履歴を含むが、OpenAI HelpではChatGPT Business / Enterpriseアカウントのチャットエクスポートは利用不可とされている。Business / Enterprise系は個人ユーザーの通常エクスポートに依存しない。
+  - 管理対象アカウントでは、組織設定と適用法令の範囲で管理者が会話履歴、共有ワークスペースコンテンツ、利用/活動メタデータを access / export / audit / retain / delete できる可能性がある。
+  - Enterprise / Edu向けにはCompliance Platform / Compliance APIがあり、workspaceの監査・コンプライアンス用ログ/メタデータをeDiscovery、DLP、SIEMへ接続できる。Logs Platformの保持は30日なので、使う場合は継続ダウンロードまたは管理者提供ファイル取り込みを前提にする。
+  - macOSアプリの会話/ファイルはWeb版と同じデータ保持ポリシーに従い、macOSアプリでアップロードしたファイルはローカルではなくクラウド上でOpenAIアカウントに紐づく。AndroidアプリにもData Controlsから全履歴/データのエクスポート導線がある。Temporary Chatは履歴に表示されないため取り込み対象外。
+- Claude:
+  - 個人ユーザーはWeb appまたはClaude DesktopのSettings > Privacyから会話データを含むエクスポートを取得できる。Claude for iOS / Androidからのエクスポート実行は不可。
+  - Team / EnterpriseのPrimary OwnerはWeb appまたはClaude DesktopのOrganization settings > Data and Privacyから組織データをエクスポートできる。削除済みメッセージ/ファイル/プロジェクトは、削除後に開始したエクスポートには含まれない。
+  - Enterpriseのaudit logsは過去180日分をエクスポートできるが、チャットやプロジェクトのタイトル/本文はaudit logsには含まれず、識別子のみ。本文はPrimary Ownerのdata exports、またはEnterprise向けCompliance APIのchat data / file content取得を検討する。
+  - Claude mobileのvoice modeは音声会話のテキスト transcript が通常のテキスト会話と同様にchat historyへ保存される。モバイル単体のローカルDBを読むのではなく、アカウント履歴/エクスポート経由で扱う。
+- Gemini:
+  - Google WorkspaceではVaultでGemini app conversationsを検索し、検索結果をエクスポートできる。Vault exportには会話所有者ごとのXMLが含まれ、Email、ConversationId、ConversationTopic、prompt/response、model version、timestampなどを取得できる。
+  - Google Workspace Data Export toolはGemini data / Google Workspace with Gemini dataを組織エクスポート対象に含む。super administrator権限、2SV、Google Cloud有効化、Cloud Storage archiveが前提。
+  - Google WorkspaceのGemini web / mobile appは会話履歴が既定で18か月保存され、管理者が3/18/36か月または履歴オフに変更できる。Keep Activityがオンの場合、Gemini web / mobile apps由来のactivityが含まれる。
+  - 個人アカウントではGemini Apps Activityに保存され、Gemini Liveのtranscriptや関連音声/画面共有データもKeep Activityがオンならactivityに保存される。通常のWeb UI内部APIではなく、Google Takeout / Workspace Data Export / Vault exportのファイル取り込みを優先する。
+- 取り込み方針:
+  - `admin_export` adapterは、ChatGPT Compliance Platform/APIから取得した管理者提供ファイル、Claude organization data export / Compliance API export、Google Workspace Vault / Data Export toolの出力を対象にする。
+  - 監査ログは利用状況・識別子・時系列の補助データとして扱い、本文検索には本文を含むdata export / compliance export / Vault conversation contentを必要条件にする。
+  - デスクトップ/モバイルアプリ由来の履歴は、各サービスのクラウドアカウント履歴または公式/管理者エクスポートに現れる範囲だけを対象にする。ローカルアプリ内部DBやモバイル端末内部データを直接読むadapterは作らない。
+  - 次の実装候補は、未知スキーマの管理者提供ZIP/JSON/XML/CSVを安全にpreviewできる `admin_export` file adapter。最初はGemini Vault XML、Claude organization export、ChatGPT Compliance exportのサンプル入手後に、サービス別parserをcharacterization test付きで追加する。
+
+参照した公式情報:
+
+- OpenAI Help: [ChatGPT data export](https://help.openai.com/en/articles/7260999-how-do-i-export-my-chatgpt-history-and-data), [managed ChatGPT account access](https://help.openai.com/en/articles/20001067), [Compliance Platform](https://help.openai.com/en/articles/9261474-compliance-api-for-chatgpt-enterprise-edu-and-chatgpt-for-teachers), [macOS app retention](https://help.openai.com/en/articles/9268871-how-is-data-retained-in-the-macos-app), [Android app export](https://help.openai.com/en/articles/8167885-how-to-export-your-data-from-the-chatgpt-android-app), [Temporary Chat](https://help.openai.com/en/articles/9295248).
+- Claude Help Center: [individual export](https://support.claude.com/en/articles/9450526-how-can-i-export-my-claude-data), [organization data export](https://support.claude.com/en/articles/13346720-export-your-organization-s-data), [audit logs](https://support.claude.com/en/articles/9970975-access-audit-logs), [Compliance API](https://support.claude.com/en/articles/13015708-access-the-compliance-api), [voice mode](https://support.claude.com/en/articles/11101966-using-voice-mode).
+- Google Help: [Vault Gemini app search/export](https://support.google.com/vault/answer/15695746), [Vault export contents](https://support.google.com/vault/answer/6099459), [Workspace Data Export tool](https://support.google.com/a/answer/14339894), [Gemini activity settings](https://support.google.com/a/answer/14571493), [personal Gemini Apps Activity](https://support.google.com/gemini/answer/13278892).
 
 ## 8.4 Phase 3: 品質改善
 

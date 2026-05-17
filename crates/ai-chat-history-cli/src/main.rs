@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use ai_chat_history_core::{
-    default_database_path, scan_browser_history, ConnectionOptions, ConversationStore, ScanOptions,
+    default_database_path, preview_official_export_file, scan_browser_history, ConnectionOptions,
+    ConversationStore, ScanOptions,
 };
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -22,6 +23,9 @@ enum Command {
     Scan {
         #[arg(long)]
         limit: Option<usize>,
+    },
+    PreviewOfficialExport {
+        path: PathBuf,
     },
     Search {
         query: String,
@@ -46,6 +50,13 @@ fn main() -> Result<()> {
             println!("scanned {} conversations", records.len());
             println!("stored {} conversations", stored);
             println!("database {}", database_path.display());
+        }
+        Command::PreviewOfficialExport { path } => {
+            let summary = preview_official_export_file(&path)?;
+
+            println!("files processed {}", summary.files_processed);
+            println!("conversations {}", summary.conversations_imported);
+            println!("messages {}", summary.messages_imported);
         }
         Command::Search { query, limit } => {
             let store = ConversationStore::open(&ConnectionOptions {

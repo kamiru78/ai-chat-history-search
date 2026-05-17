@@ -87,17 +87,31 @@ fn parse_zip_export(path: &Path) -> Result<ParsedOfficialExport> {
 
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
-        if entry.is_dir() || !entry.name().ends_with(".json") {
+        if entry.is_dir() {
             continue;
         }
 
         let name = entry.name().to_owned();
+        let lower_name = name.to_ascii_lowercase();
+        if !lower_name.ends_with(".json")
+            && !lower_name.ends_with(".html")
+            && !lower_name.ends_with(".htm")
+        {
+            continue;
+        }
+
         let mut contents = String::new();
         entry
             .read_to_string(&mut contents)
             .with_context(|| format!("failed to read {name} from {}", path.display()))?;
 
-        if let Some(next) = parse_json_export(&contents, &name)? {
+        let next = if lower_name.ends_with(".json") {
+            parse_json_export(&contents, &name)?
+        } else {
+            parse_html_export(&contents)
+        };
+
+        if let Some(next) = next {
             parsed.files_processed += next.files_processed;
             parsed.conversations.extend(next.conversations);
         }
@@ -139,6 +153,13 @@ fn parse_json_export(contents: &str, source_name: &str) -> Result<Option<ParsedO
     }
 
     Ok(None)
+}
+
+fn parse_html_export(contents: &str) -> Option<ParsedOfficialExport> {
+    parse_gemini_takeout_html_export(contents).map(|conversations| ParsedOfficialExport {
+        files_processed: 1,
+        conversations,
+    })
 }
 
 fn parse_chatgpt_export(value: &Value) -> Option<Vec<OfficialImportConversation>> {
@@ -378,6 +399,82 @@ fn parse_gemini_activity_export(value: &Value) -> Option<Vec<OfficialImportConve
     }
 }
 
+fn parse_gemini_takeout_html_export(contents: &str) -> Option<Vec<OfficialImportConversation>> {
+    if !contents.contains("outer-cell")
+        || !(contents.contains("gemini.google.com")
+            || contains_ascii_case_insensitive(contents, "gemini"))
+    {
+        return None;
+    }
+
+    let mut imported = Vec::new();
+    for (index, block) in outer_cell_blocks(contents).into_iter().enumerate() {
+        if !(block.contains("gemini.google.com")
+            || contains_ascii_case_insensitive(block, "gemini"))
+        {
+            continue;
+        }
+
+        let detail_text = html_content_cells(block)
+            .into_iter()
+            .filter(|cell| {
+                !cell.class.contains("mdl-typography--text-right")
+                    && !cell.class.contains("mdl-typography--caption")
+            })
+            .map(|cell| html_fragment_to_text(&cell.html))
+            .find(|text| !text.trim().is_empty());
+        let Some(detail_text) = detail_text else {
+            continue;
+        };
+
+        let header_title = extract_html_title(block)
+            .map(html_fragment_to_text)
+            .filter(|value| !value.trim().is_empty());
+        let title = title_from_text(&detail_text)
+            .or(header_title)
+            .unwrap_or_else(|| "Gemini activity".to_owned());
+        let url = first_href_containing(block, "gemini.google.com/app")
+            .unwrap_or_else(|| "https://gemini.google.com/app".to_owned());
+        let classified = classify_url(&url);
+        let canonical_url = classified
+            .as_ref()
+            .map(|classified| classified.canonical_url.clone())
+            .unwrap_or_else(|| normalize_url(&url));
+        let conversation_id = classified
+            .as_ref()
+            .and_then(|classified| classified.conversation_id.clone());
+        let exported_at = Utc::now();
+        let id_tail = conversation_id.clone().unwrap_or_else(|| {
+            format!(
+                "export-{:x}",
+                stable_hash(&format!("{canonical_url}:{index}:{title}"))
+            )
+        });
+
+        imported.push(OfficialImportConversation {
+            id: format!("{}:{id_tail}", Service::Gemini.as_str()),
+            service: Service::Gemini,
+            conversation_id,
+            title,
+            url,
+            canonical_url,
+            exported_at,
+            messages: vec![OfficialImportMessage {
+                role: "user".to_owned(),
+                message_index: 0,
+                text: detail_text,
+                created_at: Some(exported_at),
+            }],
+        });
+    }
+
+    if imported.is_empty() {
+        None
+    } else {
+        Some(imported)
+    }
+}
+
 fn is_gemini_activity_record(record: &Value) -> bool {
     string_field(record, &["header"])
         .is_some_and(|value| value.to_ascii_lowercase().contains("gemini"))
@@ -515,28 +612,211 @@ fn text_from_value(value: Option<&Value>) -> String {
 }
 
 fn clean_export_text(value: &str) -> String {
-    strip_html_tags(value)
-        .replace("&quot;", "\"")
-        .replace("&amp;", "&")
-        .replace("&#39;", "'")
-        .trim()
-        .to_owned()
+    html_fragment_to_text(value)
 }
 
-fn strip_html_tags(value: &str) -> String {
-    let mut output = String::new();
-    let mut in_tag = false;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HtmlContentCell {
+    class: String,
+    html: String,
+}
 
-    for character in value.chars() {
-        match character {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => output.push(character),
-            _ => {}
-        }
+fn outer_cell_blocks(contents: &str) -> Vec<&str> {
+    let marker = "<div class=\"outer-cell";
+    let mut blocks = Vec::new();
+    let mut search_from = 0;
+
+    while let Some(relative_start) = contents[search_from..].find(marker) {
+        let start = search_from + relative_start;
+        let next_search_from = start + marker.len();
+        let end = contents[next_search_from..]
+            .find(marker)
+            .map(|relative_end| next_search_from + relative_end)
+            .or_else(|| {
+                contents[next_search_from..]
+                    .find("</body>")
+                    .map(|relative_end| next_search_from + relative_end)
+            })
+            .unwrap_or(contents.len());
+        blocks.push(&contents[start..end]);
+        search_from = end;
     }
 
+    blocks
+}
+
+fn html_content_cells(block: &str) -> Vec<HtmlContentCell> {
+    let marker = "<div class=\"";
+    let mut cells = Vec::new();
+    let mut search_from = 0;
+
+    while let Some(relative_start) = block[search_from..].find(marker) {
+        let start = search_from + relative_start;
+        let class_start = start + marker.len();
+        let Some(relative_class_end) = block[class_start..].find('"') else {
+            break;
+        };
+        let class_end = class_start + relative_class_end;
+        let class = &block[class_start..class_end];
+        let Some(relative_tag_end) = block[class_end..].find('>') else {
+            break;
+        };
+        let content_start = class_end + relative_tag_end + 1;
+        let Some(relative_content_end) = block[content_start..].find("</div>") else {
+            break;
+        };
+        let content_end = content_start + relative_content_end;
+
+        if class.contains("content-cell") {
+            cells.push(HtmlContentCell {
+                class: class.to_owned(),
+                html: block[content_start..content_end].to_owned(),
+            });
+        }
+
+        search_from = content_end + "</div>".len();
+    }
+
+    cells
+}
+
+fn extract_html_title(block: &str) -> Option<&str> {
+    let marker = "<p class=\"mdl-typography--title";
+    let start = block.find(marker)?;
+    let tag_end = block[start..].find('>')? + start + 1;
+    let end = block[tag_end..].find("</p>")? + tag_end;
+    Some(&block[tag_end..end])
+}
+
+fn first_href_containing(block: &str, needle: &str) -> Option<String> {
+    let mut search_from = 0;
+
+    while let Some(relative_start) = block[search_from..].find("href=\"") {
+        let href_start = search_from + relative_start + "href=\"".len();
+        let Some(relative_end) = block[href_start..].find('"') else {
+            break;
+        };
+        let href = decode_html_entities(&block[href_start..href_start + relative_end]);
+        if href.contains(needle) {
+            return Some(href);
+        }
+        search_from = href_start + relative_end + 1;
+    }
+
+    None
+}
+
+fn title_from_text(text: &str) -> Option<String> {
+    let raw_title = text.lines().find(|line| !line.trim().is_empty())?.trim();
+    let truncated = raw_title.chars().take(120).collect::<String>();
+
+    if truncated.chars().count() == raw_title.chars().count() {
+        Some(truncated)
+    } else {
+        Some(format!("{truncated}..."))
+    }
+}
+
+fn html_fragment_to_text(value: &str) -> String {
+    let mut output = String::new();
+    let mut rest = value;
+
+    loop {
+        let Some(tag_start) = rest.find('<') else {
+            output.push_str(rest);
+            break;
+        };
+        output.push_str(&rest[..tag_start]);
+
+        let tag_tail = &rest[tag_start..];
+        let Some(tag_end) = tag_tail.find('>') else {
+            output.push_str(tag_tail);
+            break;
+        };
+        append_html_tag_separator(&mut output, &tag_tail[1..tag_end]);
+        rest = &tag_tail[tag_end + 1..];
+    }
+
+    normalize_export_text(&decode_html_entities(&output))
+}
+
+fn append_html_tag_separator(output: &mut String, tag: &str) {
+    let normalized = tag
+        .trim()
+        .trim_start_matches('/')
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+
+    match normalized.as_str() {
+        "br" | "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "ul"
+        | "ol" | "pre" | "blockquote" => output.push('\n'),
+        "td" | "th" => output.push('\t'),
+        _ => {}
+    }
+}
+
+fn decode_html_entities(value: &str) -> String {
+    let mut output = String::new();
+    let mut rest = value;
+
+    while let Some(ampersand) = rest.find('&') {
+        output.push_str(&rest[..ampersand]);
+        let entity_tail = &rest[ampersand + 1..];
+        let Some(semicolon) = entity_tail.find(';') else {
+            output.push('&');
+            rest = entity_tail;
+            continue;
+        };
+        let entity = &entity_tail[..semicolon];
+
+        if let Some(decoded) = decode_html_entity(entity) {
+            output.push(decoded);
+        } else {
+            output.push('&');
+            output.push_str(entity);
+            output.push(';');
+        }
+        rest = &entity_tail[semicolon + 1..];
+    }
+
+    output.push_str(rest);
     output
+}
+
+fn decode_html_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" | "#39" => Some('\''),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "nbsp" => Some(' '),
+        value if value.starts_with("#x") || value.starts_with("#X") => {
+            u32::from_str_radix(&value[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
+        }
+        value if value.starts_with('#') => value[1..].parse::<u32>().ok().and_then(char::from_u32),
+        _ => None,
+    }
+}
+
+fn normalize_export_text(value: &str) -> String {
+    value
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
 }
 
 fn stable_hash(value: &str) -> u64 {
@@ -664,6 +944,55 @@ mod tests {
             "京都旅行の相談\nhttps://gemini.google.com/app/abc\n旅程を作成"
         );
         Ok(())
+    }
+
+    #[test]
+    fn parses_gemini_takeout_html() {
+        let parsed = parse_html_export(
+            r#"
+            <html>
+              <body>
+                <div class="outer-cell mdl-cell mdl-cell--12-col mdl-shadow--2dp">
+                  <div class="mdl-grid">
+                    <div class="header-cell mdl-cell mdl-cell--12-col">
+                      <p class="mdl-typography--title">Gemini Apps</p>
+                    </div>
+                    <div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">
+                      京都旅行 &amp; 下調べ<br>
+                      <a href="https://gemini.google.com/app/abc123?hl=ja">会話を開く</a>
+                      <p>回答です</p>
+                      <pre><code>let x = 1;</code></pre>
+                    </div>
+                    <div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1 mdl-typography--text-right"></div>
+                    <div class="content-cell mdl-cell mdl-cell--12-col mdl-typography--caption">
+                      <b>Products</b><br>Gemini Apps
+                    </div>
+                  </div>
+                </div>
+              </body>
+            </html>
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(parsed.files_processed, 1);
+        assert_eq!(parsed.conversations.len(), 1);
+        assert_eq!(parsed.conversations[0].id, "gemini:abc123");
+        assert_eq!(
+            parsed.conversations[0].conversation_id.as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            parsed.conversations[0].canonical_url,
+            "https://gemini.google.com/app/abc123"
+        );
+        assert_eq!(parsed.conversations[0].title, "京都旅行 & 下調べ");
+        assert!(parsed.conversations[0].messages[0]
+            .text
+            .contains("回答です"));
+        assert!(parsed.conversations[0].messages[0]
+            .text
+            .contains("let x = 1;"));
     }
 
     #[test]

@@ -37,6 +37,14 @@ cargo run -p ai-chat-history -- scan
 cargo run -p ai-chat-history -- search "OAuth"
 ```
 
+公式エクスポートファイルをDBへ書き込まずにプレビューします。
+
+```sh
+cargo run -p ai-chat-history -- preview-official-export ~/Downloads/openai.zip
+cargo run -p ai-chat-history -- preview-official-export ~/Downloads/claude.zip
+cargo run -p ai-chat-history -- preview-official-export ~/Downloads/gemini.zip
+```
+
 デフォルトのDB保存先は次の通りです。
 
 ```text
