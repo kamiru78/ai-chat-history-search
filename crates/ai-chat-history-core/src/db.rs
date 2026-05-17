@@ -7,18 +7,17 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::model::{
-    CaptureStatus, ConversationRecord, IndexBucket, IndexStatus, OfficialImportBodyDeleteResult,
-    OfficialImportConversation, OfficialImportSummary, RetentionCleanupResult, SearchFilters,
-    SearchResult,
+    CaptureImportSummary, CaptureSourceDescriptor, CaptureSourceType, CaptureStatus,
+    CapturedConversation, CapturedMessage, ConversationRecord, IndexBucket, IndexStatus,
+    OfficialImportBodyDeleteResult, OfficialImportConversation, OfficialImportSummary,
+    RetentionCleanupResult, SearchFilters, SearchResult,
 };
 use crate::service::Service;
 
-const SOURCE_BROWSER_HISTORY: &str = "browser_history";
-const SOURCE_OFFICIAL_EXPORT: &str = "official_export";
 const CAPTURE_STATUS_ACTIVE: &str = "active";
 
 #[derive(Debug, Clone, Default)]
-struct OfficialMessageImportResult {
+struct MessageImportResult {
     inserted: usize,
     replaced: usize,
 }
@@ -65,6 +64,26 @@ impl ConversationStore {
         &mut self,
         conversations: &[OfficialImportConversation],
     ) -> Result<OfficialImportSummary> {
+        let captured = conversations
+            .iter()
+            .map(captured_from_official_conversation)
+            .collect::<Vec<_>>();
+        let summary = self.import_captured_conversations(&captured)?;
+
+        Ok(OfficialImportSummary {
+            files_processed: 0,
+            conversations_imported: summary.conversations_imported,
+            messages_imported: summary.messages_imported,
+            conversations_created: summary.conversations_created,
+            conversations_updated: summary.conversations_updated,
+            messages_replaced: summary.messages_replaced,
+        })
+    }
+
+    pub fn import_captured_conversations(
+        &mut self,
+        conversations: &[CapturedConversation],
+    ) -> Result<CaptureImportSummary> {
         let transaction = self.connection.transaction()?;
         let mut messages_imported = 0;
         let mut messages_replaced = 0;
@@ -73,8 +92,8 @@ impl ConversationStore {
 
         for conversation in conversations {
             let existed = conversation_exists_on(&transaction, &conversation.id)?;
-            upsert_official_conversation_on(&transaction, conversation)?;
-            let message_result = upsert_official_messages_on(&transaction, conversation)?;
+            upsert_captured_conversation_on(&transaction, conversation)?;
+            let message_result = upsert_captured_messages_on(&transaction, conversation)?;
             messages_imported += message_result.inserted;
             messages_replaced += message_result.replaced;
 
@@ -86,8 +105,7 @@ impl ConversationStore {
         }
 
         transaction.commit()?;
-        Ok(OfficialImportSummary {
-            files_processed: 0,
+        Ok(CaptureImportSummary {
             conversations_imported: conversations.len(),
             messages_imported,
             conversations_created,
@@ -99,7 +117,7 @@ impl ConversationStore {
     pub fn delete_official_export_bodies(&self) -> Result<OfficialImportBodyDeleteResult> {
         let messages_deleted = self.connection.execute(
             "DELETE FROM messages WHERE source = ?1",
-            [SOURCE_OFFICIAL_EXPORT],
+            [CaptureSourceType::OfficialExport.as_str()],
         )?;
         let conversations_updated = self.connection.execute(
             r#"
@@ -726,14 +744,14 @@ fn placeholders(count: usize) -> String {
 }
 
 fn capture_source_id(
-    source_type: &str,
+    source_type: CaptureSourceType,
     service: Service,
     account_label: &str,
     workspace_label: &str,
 ) -> String {
     format!(
         "{}:{}:{}:{}",
-        source_type,
+        source_type.as_str(),
         service.as_str(),
         capture_source_id_part(account_label),
         capture_source_id_part(workspace_label)
@@ -751,7 +769,7 @@ fn capture_source_id_part(value: &str) -> String {
 
 fn upsert_capture_source_on(
     connection: &Connection,
-    source_type: &str,
+    source_type: CaptureSourceType,
     service: Service,
     account_label: &str,
     workspace_label: &str,
@@ -780,7 +798,7 @@ fn upsert_capture_source_on(
         "#,
         params![
             capture_source_id(source_type, service, account_label, workspace_label),
-            source_type,
+            source_type.as_str(),
             service.as_str(),
             account_label,
             workspace_label,
@@ -799,7 +817,7 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
 
     upsert_capture_source_on(
         connection,
-        SOURCE_BROWSER_HISTORY,
+        CaptureSourceType::BrowserHistory,
         record.service,
         &record.browser,
         &record.profile,
@@ -889,7 +907,7 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
             &record.browser,
             &record.profile,
             record.visited_at,
-            SOURCE_BROWSER_HISTORY,
+            CaptureSourceType::BrowserHistory.as_str(),
         ],
     )?;
 
@@ -905,23 +923,64 @@ fn conversation_exists_on(connection: &Connection, id: &str) -> Result<bool> {
     Ok(exists != 0)
 }
 
-fn upsert_official_conversation_on(
-    connection: &Connection,
+fn captured_from_official_conversation(
     conversation: &OfficialImportConversation,
+) -> CapturedConversation {
+    let messages = conversation
+        .messages
+        .iter()
+        .map(|message| CapturedMessage {
+            role: message.role.clone(),
+            message_index: message.message_index,
+            text: message.text.clone(),
+            created_at: message.created_at,
+        })
+        .collect::<Vec<_>>();
+
+    CapturedConversation {
+        id: conversation.id.clone(),
+        service: conversation.service,
+        conversation_id: conversation.conversation_id.clone(),
+        title: conversation.title.clone(),
+        url: conversation.url.clone(),
+        canonical_url: conversation.canonical_url.clone(),
+        captured_at: conversation.exported_at,
+        capture_status: if messages
+            .iter()
+            .any(|message| !message.text.trim().is_empty())
+        {
+            CaptureStatus::Complete
+        } else {
+            CaptureStatus::TitleOnly
+        },
+        source: CaptureSourceDescriptor {
+            source_type: CaptureSourceType::OfficialExport,
+            account_label: "Official export".to_owned(),
+            workspace_label: conversation.service.display_name().to_owned(),
+            permission_scope: "user_file_import".to_owned(),
+        },
+        messages,
+    }
+}
+
+fn upsert_captured_conversation_on(
+    connection: &Connection,
+    conversation: &CapturedConversation,
 ) -> Result<()> {
     let now = Utc::now();
-    let has_body = !conversation.messages.is_empty();
-    let browser = "Official export";
-    let profile = conversation.service.display_name();
+    let has_body = conversation
+        .messages
+        .iter()
+        .any(|message| !message.text.trim().is_empty());
 
     upsert_capture_source_on(
         connection,
-        SOURCE_OFFICIAL_EXPORT,
+        conversation.source.source_type,
         conversation.service,
-        browser,
-        profile,
-        "user_file_import",
-        conversation.exported_at,
+        &conversation.source.account_label,
+        &conversation.source.workspace_label,
+        &conversation.source.permission_scope,
+        conversation.captured_at,
     )?;
 
     connection.execute(
@@ -974,7 +1033,7 @@ fn upsert_official_conversation_on(
             ELSE conversations.has_body
           END,
           capture_status = CASE
-            WHEN excluded.has_body <> 0
+            WHEN excluded.capture_status <> 'title_only'
             THEN excluded.capture_status
             ELSE conversations.capture_status
           END,
@@ -987,16 +1046,12 @@ fn upsert_official_conversation_on(
             &conversation.title,
             &conversation.url,
             &conversation.canonical_url,
-            browser,
-            profile,
-            conversation.exported_at,
+            &conversation.source.account_label,
+            &conversation.source.workspace_label,
+            conversation.captured_at,
             if has_body { Some(now) } else { None },
             if has_body { 1 } else { 0 },
-            if has_body {
-                CaptureStatus::Complete.as_str()
-            } else {
-                CaptureStatus::TitleOnly.as_str()
-            },
+            conversation.capture_status.as_str(),
             now,
         ],
     )?;
@@ -1012,25 +1067,30 @@ fn upsert_official_conversation_on(
           visited_at = excluded.visited_at
         "#,
         params![
-            format!("{}:official_export", conversation.id),
+            format!(
+                "{}:{}",
+                conversation.id,
+                conversation.source.source_type.as_str()
+            ),
             &conversation.id,
-            browser,
-            profile,
-            conversation.exported_at,
-            SOURCE_OFFICIAL_EXPORT,
+            &conversation.source.account_label,
+            &conversation.source.workspace_label,
+            conversation.captured_at,
+            conversation.source.source_type.as_str(),
         ],
     )?;
 
     Ok(())
 }
 
-fn upsert_official_messages_on(
+fn upsert_captured_messages_on(
     connection: &Connection,
-    conversation: &OfficialImportConversation,
-) -> Result<OfficialMessageImportResult> {
+    conversation: &CapturedConversation,
+) -> Result<MessageImportResult> {
+    let source_type = conversation.source.source_type.as_str();
     let replaced = connection.execute(
         "DELETE FROM messages WHERE conversation_id = ?1 AND source = ?2",
-        params![&conversation.id, SOURCE_OFFICIAL_EXPORT],
+        params![&conversation.id, source_type],
     )?;
 
     let now = Utc::now();
@@ -1060,23 +1120,23 @@ fn upsert_official_messages_on(
             "#,
             params![
                 format!(
-                    "{}:official_export:{}",
-                    conversation.id, message.message_index
+                    "{}:{}:{}",
+                    conversation.id, source_type, message.message_index
                 ),
                 &conversation.id,
                 conversation.service.as_str(),
                 &message.role,
                 message.message_index as i64,
                 text,
-                SOURCE_OFFICIAL_EXPORT,
-                message.created_at.unwrap_or(conversation.exported_at),
+                source_type,
+                message.created_at.unwrap_or(conversation.captured_at),
                 now,
             ],
         )?;
         inserted += 1;
     }
 
-    Ok(OfficialMessageImportResult { inserted, replaced })
+    Ok(MessageImportResult { inserted, replaced })
 }
 
 pub fn default_database_path() -> PathBuf {
@@ -1387,7 +1447,10 @@ mod tests {
         let results = store.search("取得元", 10)?;
 
         assert_eq!(status.capture_sources.len(), 1);
-        assert_eq!(status.capture_sources[0].label, SOURCE_BROWSER_HISTORY);
+        assert_eq!(
+            status.capture_sources[0].label,
+            CaptureSourceType::BrowserHistory.as_str()
+        );
         assert_eq!(status.capture_sources[0].count, 1);
         assert_eq!(results[0].capture_status, CaptureStatus::TitleOnly);
         Ok(())
@@ -1467,7 +1530,7 @@ mod tests {
                 "Chrome",
                 "Default",
                 visited_at,
-                SOURCE_BROWSER_HISTORY,
+                CaptureSourceType::BrowserHistory.as_str(),
             ],
         )?;
         drop(connection);
@@ -1477,7 +1540,10 @@ mod tests {
         let results = store.search("既存DB", 10)?;
 
         assert_eq!(status.capture_sources.len(), 1);
-        assert_eq!(status.capture_sources[0].label, SOURCE_BROWSER_HISTORY);
+        assert_eq!(
+            status.capture_sources[0].label,
+            CaptureSourceType::BrowserHistory.as_str()
+        );
         assert_eq!(status.capture_sources[0].count, 1);
         assert_eq!(results[0].capture_status, CaptureStatus::Complete);
         Ok(())
@@ -1625,8 +1691,39 @@ mod tests {
         assert_eq!(status.body_count, 1);
         assert_eq!(status.visit_count, 1);
         assert_eq!(status.browsers[0].label, "Official export");
-        assert_eq!(status.capture_sources[0].label, SOURCE_OFFICIAL_EXPORT);
+        assert_eq!(
+            status.capture_sources[0].label,
+            CaptureSourceType::OfficialExport.as_str()
+        );
         assert_eq!(status.capture_sources[0].count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn captured_import_saves_partial_browser_trace_conversation() -> Result<()> {
+        let db = TempDb::new("captured-import-browser-trace");
+        let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        let summary = store.import_captured_conversations(&[captured_conversation(
+            "claude:trace",
+            Service::Claude,
+            "Browser Traceの会話",
+            "https://claude.ai/chat/trace",
+            CaptureSourceType::BrowserTrace,
+            CaptureStatus::Partial,
+            "表示中DOMから取得した本文",
+        )])?;
+
+        let results = store.search("表示中DOM", 10)?;
+        let status = store.index_status()?;
+
+        assert_eq!(summary.conversations_created, 1);
+        assert_eq!(summary.messages_imported, 1);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].capture_status, CaptureStatus::Partial);
+        assert!(results[0].has_body);
+        assert!(status.capture_sources.iter().any(|bucket| bucket.label
+            == CaptureSourceType::BrowserTrace.as_str()
+            && bucket.count == 1));
         Ok(())
     }
 
@@ -1847,6 +1944,41 @@ mod tests {
                 message_index: 0,
                 text: text.to_owned(),
                 created_at: Some(exported_at),
+            }],
+        }
+    }
+
+    fn captured_conversation(
+        id: &str,
+        service: Service,
+        title: &str,
+        canonical_url: &str,
+        source_type: CaptureSourceType,
+        capture_status: CaptureStatus,
+        text: &str,
+    ) -> CapturedConversation {
+        let captured_at = Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap();
+
+        CapturedConversation {
+            id: id.to_owned(),
+            service,
+            conversation_id: Some(id.split(':').nth(1).unwrap_or(id).to_owned()),
+            title: title.to_owned(),
+            url: canonical_url.to_owned(),
+            canonical_url: canonical_url.to_owned(),
+            captured_at,
+            capture_status,
+            source: CaptureSourceDescriptor {
+                source_type,
+                account_label: source_type.as_str().to_owned(),
+                workspace_label: service.display_name().to_owned(),
+                permission_scope: "test_capture".to_owned(),
+            },
+            messages: vec![CapturedMessage {
+                role: "user".to_owned(),
+                message_index: 0,
+                text: text.to_owned(),
+                created_at: Some(captured_at),
             }],
         }
     }

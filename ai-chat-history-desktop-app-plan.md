@@ -925,7 +925,7 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 
 公式エクスポート非対応アカウント、Enterprise/Business系アカウント、ブラウザ履歴に残らない各サービスアプリ由来の履歴を扱うため、本文取得経路をadapter化する。
 
-- [ ] `CaptureAdapter` の共通入力/出力モデルを定義する。
+- [x] `CaptureAdapter` の共通入力/出力モデルを定義する。
 - [x] `browser_history` / `official_export` / `browser_extension` / `browser_trace` / `admin_export` / `app_local_data` のsource_typeをDBとUIに反映する。
 - [x] `capture_sources` 相当の取得元管理を追加する。
 - [x] 取得状態を `title_only` / `partial` / `complete` / `failed` で表示できるようにする。

@@ -36,6 +36,86 @@ impl CaptureStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum CaptureSourceType {
+    #[serde(rename = "browser_history")]
+    BrowserHistory,
+    #[serde(rename = "official_export")]
+    OfficialExport,
+    #[serde(rename = "browser_extension")]
+    BrowserExtension,
+    #[serde(rename = "browser_trace")]
+    BrowserTrace,
+    #[serde(rename = "admin_export")]
+    AdminExport,
+    #[serde(rename = "app_local_data")]
+    AppLocalData,
+}
+
+impl CaptureSourceType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CaptureSourceType::BrowserHistory => "browser_history",
+            CaptureSourceType::OfficialExport => "official_export",
+            CaptureSourceType::BrowserExtension => "browser_extension",
+            CaptureSourceType::BrowserTrace => "browser_trace",
+            CaptureSourceType::AdminExport => "admin_export",
+            CaptureSourceType::AppLocalData => "app_local_data",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "browser_history" => Some(CaptureSourceType::BrowserHistory),
+            "official_export" => Some(CaptureSourceType::OfficialExport),
+            "browser_extension" => Some(CaptureSourceType::BrowserExtension),
+            "browser_trace" => Some(CaptureSourceType::BrowserTrace),
+            "admin_export" => Some(CaptureSourceType::AdminExport),
+            "app_local_data" => Some(CaptureSourceType::AppLocalData),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureSourceDescriptor {
+    pub source_type: CaptureSourceType,
+    pub account_label: String,
+    pub workspace_label: String,
+    pub permission_scope: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedConversation {
+    pub id: String,
+    pub service: Service,
+    pub conversation_id: Option<String>,
+    pub title: String,
+    pub url: String,
+    pub canonical_url: String,
+    pub captured_at: DateTime<Utc>,
+    pub capture_status: CaptureStatus,
+    pub source: CaptureSourceDescriptor,
+    pub messages: Vec<CapturedMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedMessage {
+    pub role: String,
+    pub message_index: usize,
+    pub text: String,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CaptureImportSummary {
+    pub conversations_imported: usize,
+    pub messages_imported: usize,
+    pub conversations_created: usize,
+    pub conversations_updated: usize,
+    pub messages_replaced: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConversationRecord {
     pub id: String,
