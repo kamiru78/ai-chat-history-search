@@ -934,8 +934,9 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [x] browser-trace由来の正規化JSONファイルを共通Capture保存経路に取り込めるようにする。
 - [x] browser-traceのCDP Network出力から、ChatGPT / Claude / Geminiの履歴取得API候補を抽出する解析PoCを作る。
 - [x] API候補ごとに、認証ヘッダー種別、ページング手掛かり、transport、API family、直接呼び出しリスクを値なしで表示する。
+- [x] 解析したAPI候補を、ブラウザセッション内限定、要調査、直接利用しない、に機械分類する。
 - [ ] browser-traceで実際のChatGPT / Claude / Gemini Web UI操作を観測し、履歴一覧API、会話本文API、ページング、認証方式をサービス別に記録する。
-- [ ] 解析したAPI候補を、公式/安定API、ブラウザセッション内限定、利用しない非公開APIに分類する。
+- [ ] 実観測結果をもとに、公式/安定APIとして扱える候補があるか確認する。
 - [ ] 直接API adapterを実装する場合の認証方式を決める。アプリ本体がCookie/トークンを保存する方式は避ける。
 - [ ] Enterprise/Business系アカウント向けに、公式管理者API/監査エクスポート/管理者提供ファイルの取り込み可能性を調査する。
 - [ ] デスクトップアプリやモバイルアプリ由来の履歴がWeb UIまたは公式エクスポートに同期される範囲を調査する。

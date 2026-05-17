@@ -15,7 +15,14 @@ use crate::service::Service;
 pub struct BrowserTraceNetworkReport {
     pub files_analyzed: usize,
     pub requests_analyzed: usize,
+    pub policy_buckets: Vec<BrowserTraceNetworkBucket>,
     pub candidates: Vec<BrowserTraceNetworkCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowserTraceNetworkBucket {
+    pub label: String,
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,6 +43,8 @@ pub struct BrowserTraceNetworkCandidate {
     pub pagination_indicators: Vec<String>,
     pub request_shape: Vec<String>,
     pub direct_call_risk: String,
+    pub integration_policy: String,
+    pub policy_reasons: Vec<String>,
     pub likelihood: String,
     pub evidence: Vec<String>,
 }
@@ -145,6 +154,7 @@ fn analyze_network_trace_files(files: &[PathBuf]) -> Result<BrowserTraceNetworkR
     Ok(BrowserTraceNetworkReport {
         files_analyzed: files.len(),
         requests_analyzed,
+        policy_buckets: policy_buckets(&candidates),
         candidates,
     })
 }
@@ -495,6 +505,12 @@ fn finalize_candidate(candidate: CandidateAccumulator) -> BrowserTraceNetworkCan
     let auth_indicators = auth_indicators(&candidate.header_names);
     let pagination_indicators = pagination_indicators(&candidate.query_names, &candidate.path);
     let direct_call_risk = direct_call_risk(&auth_indicators, &candidate.api_family);
+    let (integration_policy, policy_reasons) = integration_policy(
+        &likelihood,
+        &direct_call_risk,
+        &candidate.api_family,
+        &candidate.path,
+    );
     BrowserTraceNetworkCandidate {
         service: candidate.service,
         method: candidate.method,
@@ -512,9 +528,31 @@ fn finalize_candidate(candidate: CandidateAccumulator) -> BrowserTraceNetworkCan
         pagination_indicators,
         request_shape: candidate.request_shape,
         direct_call_risk,
+        integration_policy,
+        policy_reasons,
         likelihood,
         evidence,
     }
+}
+
+fn policy_buckets(candidates: &[BrowserTraceNetworkCandidate]) -> Vec<BrowserTraceNetworkBucket> {
+    let mut buckets: HashMap<String, usize> = HashMap::new();
+    for candidate in candidates {
+        *buckets
+            .entry(candidate.integration_policy.clone())
+            .or_insert(0) += 1;
+    }
+
+    let mut buckets = buckets
+        .into_iter()
+        .map(|(label, count)| BrowserTraceNetworkBucket { label, count })
+        .collect::<Vec<_>>();
+    buckets.sort_by(|a, b| {
+        policy_rank(&a.label)
+            .cmp(&policy_rank(&b.label))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    buckets
 }
 
 fn transport(method: &str, resource_type: Option<&str>, mime_type: Option<&str>) -> String {
@@ -614,6 +652,56 @@ fn direct_call_risk(auth_indicators: &[String], api_family: &str) -> String {
     }
 }
 
+fn integration_policy(
+    likelihood: &str,
+    direct_call_risk: &str,
+    api_family: &str,
+    path: &str,
+) -> (String, Vec<String>) {
+    let mut reasons = Vec::new();
+    let path = path.to_ascii_lowercase();
+
+    if likelihood == "stream" || api_family == "websocket" || api_family == "streaming_http" {
+        reasons.push("generation_or_streaming_endpoint".to_owned());
+        if direct_call_risk != "unknown_no_auth_seen" {
+            reasons.push(direct_call_risk.to_owned());
+        }
+        return ("do_not_call_directly".to_owned(), reasons);
+    }
+
+    if direct_call_risk == "session_bound_auth" {
+        reasons.push("requires_user_web_session".to_owned());
+        if path.contains("/backend-api/") || path.contains("/api/") || path.contains("/_/") {
+            reasons.push("web_ui_internal_path".to_owned());
+        }
+        return ("browser_session_only".to_owned(), reasons);
+    }
+
+    if direct_call_risk == "session_bound_stream" {
+        reasons.push("requires_user_web_session".to_owned());
+        reasons.push("streaming_endpoint".to_owned());
+        return ("do_not_call_directly".to_owned(), reasons);
+    }
+
+    if path.contains("/backend-api/") || path.contains("/api/") || path.contains("/_/") {
+        reasons.push("web_ui_internal_path".to_owned());
+        reasons.push("auth_not_observed_in_trace".to_owned());
+        return ("investigate_before_use".to_owned(), reasons);
+    }
+
+    reasons.push("auth_not_observed_in_trace".to_owned());
+    ("investigate_before_use".to_owned(), reasons)
+}
+
+fn policy_rank(value: &str) -> u8 {
+    match value {
+        "browser_session_only" => 0,
+        "investigate_before_use" => 1,
+        "do_not_call_directly" => 2,
+        _ => 3,
+    }
+}
+
 fn classify_candidate(candidate: &CandidateAccumulator) -> (String, Vec<String>) {
     let mut evidence = Vec::new();
     let path = candidate.path.to_ascii_lowercase();
@@ -638,6 +726,13 @@ fn classify_candidate(candidate: &CandidateAccumulator) -> (String, Vec<String>)
     }
     if path.contains("completion") || path.contains("stream") {
         evidence.push("stream/completion path".to_owned());
+        likelihood = "stream";
+    }
+    if candidate.api_family == "streaming_http"
+        || candidate.api_family == "websocket"
+        || candidate.transport == "sse"
+    {
+        evidence.push("streaming transport".to_owned());
         likelihood = "stream";
     }
     if matches!(
@@ -693,6 +788,13 @@ mod tests {
 
         assert_eq!(report.files_analyzed, 2);
         assert_eq!(report.requests_analyzed, 2);
+        assert_eq!(
+            report.policy_buckets,
+            vec![BrowserTraceNetworkBucket {
+                label: "browser_session_only".to_owned(),
+                count: 1
+            }]
+        );
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.candidates[0].service, Service::ChatGpt);
         assert_eq!(report.candidates[0].status, Some(200));
@@ -712,6 +814,14 @@ mod tests {
             vec!["offset:offset", "limit:limit"]
         );
         assert_eq!(report.candidates[0].direct_call_risk, "session_bound_auth");
+        assert_eq!(
+            report.candidates[0].integration_policy,
+            "browser_session_only"
+        );
+        assert_eq!(
+            report.candidates[0].policy_reasons,
+            vec!["requires_user_web_session", "web_ui_internal_path"]
+        );
         assert!(report.candidates[0]
             .evidence
             .contains(&"history/list path".to_owned()));
@@ -735,6 +845,35 @@ mod tests {
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.candidates[0].service, Service::Claude);
         assert_eq!(report.candidates[0].likelihood, "conversation_detail");
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn classifies_generation_streams_as_do_not_call_directly() -> Result<()> {
+        let root = temp_path("stream-network-report");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("raw.ndjson"),
+            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"stream-1","type":"Fetch","request":{"method":"POST","url":"https://chatgpt.com/backend-api/conversation","headers":{"Cookie":"redacted"},"postData":"{\"action\":\"next\"}"}}}"#
+                .to_owned()
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"stream-1","response":{"url":"https://chatgpt.com/backend-api/conversation","status":200,"mimeType":"text/event-stream"}}}"#,
+        )?;
+
+        let report = analyze_browser_trace_network_path(&root)?;
+
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].likelihood, "stream");
+        assert_eq!(report.candidates[0].api_family, "streaming_http");
+        assert_eq!(
+            report.candidates[0].integration_policy,
+            "do_not_call_directly"
+        );
+        assert!(report.candidates[0]
+            .policy_reasons
+            .contains(&"generation_or_streaming_endpoint".to_owned()));
 
         let _ = fs::remove_dir_all(&root);
         Ok(())

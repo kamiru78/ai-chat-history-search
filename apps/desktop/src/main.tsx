@@ -99,13 +99,21 @@ type BrowserTraceNetworkCandidate = {
   pagination_indicators: string[];
   request_shape: string[];
   direct_call_risk: string;
+  integration_policy: string;
+  policy_reasons: string[];
   likelihood: string;
   evidence: string[];
+};
+
+type BrowserTraceNetworkBucket = {
+  label: string;
+  count: number;
 };
 
 type BrowserTraceNetworkAnalysisResponse = {
   files_analyzed: number;
   requests_analyzed: number;
+  policy_buckets: BrowserTraceNetworkBucket[];
   candidates: BrowserTraceNetworkCandidate[];
 };
 
@@ -812,6 +820,11 @@ function App() {
             <span className="trace-network-summary">
               {formatNumber(networkTraceReport.candidates.length)}候補 /{" "}
               {formatNumber(networkTraceReport.requests_analyzed)}リクエスト
+              {networkTraceReport.policy_buckets.length > 0
+                ? ` / ${networkTraceReport.policy_buckets
+                    .map((bucket) => `${networkPolicyLabel(bucket.label)} ${formatNumber(bucket.count)}`)
+                    .join(" / ")}`
+                : ""}
             </span>
           )}
         </div>
@@ -824,6 +837,8 @@ function App() {
                 <code>{candidate.endpoint_template}</code>
                 <small>
                   {networkLikelihoodLabel(candidate.likelihood)}
+                  {" / "}
+                  {networkPolicyLabel(candidate.integration_policy)}
                   {" / "}
                   {networkRiskLabel(candidate.direct_call_risk)}
                   {candidate.pagination_indicators.length > 0
@@ -965,6 +980,16 @@ function networkRiskLabel(value: string) {
     session_bound_auth: "セッション認証あり",
     session_bound_stream: "セッション認証ストリーム",
     unknown_no_auth_seen: "認証未検出",
+  };
+
+  return labels[value] ?? value;
+}
+
+function networkPolicyLabel(value: string) {
+  const labels: Record<string, string> = {
+    browser_session_only: "ブラウザセッション内限定",
+    investigate_before_use: "要調査",
+    do_not_call_directly: "直接利用しない",
   };
 
   return labels[value] ?? value;
