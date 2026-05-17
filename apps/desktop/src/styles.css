@@ -192,6 +192,58 @@ select {
   color: #6b7280;
 }
 
+.trace-observations {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trace-observations > li {
+  display: grid;
+  gap: 6px;
+  border: 1px solid #d8dde5;
+  border-radius: 6px;
+  padding: 8px;
+  background: #ffffff;
+  color: #4f5663;
+  font-size: 12px;
+}
+
+.trace-observations > li > strong {
+  color: #202124;
+}
+
+.trace-observation-endpoints {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px;
+}
+
+.trace-observation-endpoint {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.trace-observation-endpoint span {
+  color: #6b7280;
+}
+
+.trace-observation-endpoint code {
+  overflow-wrap: anywhere;
+}
+
+.trace-observation-endpoint em {
+  color: #9aa3af;
+  font-style: normal;
+}
+
+.trace-observations small {
+  color: #6b7280;
+}
+
 .trace-network-candidates {
   display: grid;
   gap: 6px;

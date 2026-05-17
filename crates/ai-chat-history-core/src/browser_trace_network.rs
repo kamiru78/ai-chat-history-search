@@ -16,6 +16,7 @@ pub struct BrowserTraceNetworkReport {
     pub files_analyzed: usize,
     pub requests_analyzed: usize,
     pub service_summaries: Vec<BrowserTraceNetworkServiceSummary>,
+    pub service_observations: Vec<BrowserTraceNetworkServiceObservation>,
     pub policy_buckets: Vec<BrowserTraceNetworkBucket>,
     pub candidates: Vec<BrowserTraceNetworkCandidate>,
 }
@@ -30,6 +31,32 @@ pub struct BrowserTraceNetworkServiceSummary {
     pub browser_session_only_candidates: usize,
     pub investigate_before_use_candidates: usize,
     pub do_not_call_directly_candidates: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowserTraceNetworkServiceObservation {
+    pub service: Service,
+    pub history_list: Option<BrowserTraceNetworkEndpointObservation>,
+    pub conversation_detail: Option<BrowserTraceNetworkEndpointObservation>,
+    pub generation_stream: Option<BrowserTraceNetworkEndpointObservation>,
+    pub auth_indicators: Vec<String>,
+    pub pagination_indicators: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowserTraceNetworkEndpointObservation {
+    pub method: String,
+    pub endpoint_template: String,
+    pub transport: String,
+    pub api_family: String,
+    pub direct_call_risk: String,
+    pub integration_policy: String,
+    pub auth_indicators: Vec<String>,
+    pub pagination_indicators: Vec<String>,
+    pub request_shape: Vec<String>,
+    pub status: Option<u16>,
+    pub mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -168,6 +195,7 @@ fn analyze_network_trace_files(files: &[PathBuf]) -> Result<BrowserTraceNetworkR
         files_analyzed: files.len(),
         requests_analyzed,
         service_summaries: service_summaries(&candidates),
+        service_observations: service_observations(&candidates),
         policy_buckets: policy_buckets(&candidates),
         candidates,
     })
@@ -615,6 +643,143 @@ fn service_summaries(
         .collect()
 }
 
+fn service_observations(
+    candidates: &[BrowserTraceNetworkCandidate],
+) -> Vec<BrowserTraceNetworkServiceObservation> {
+    [Service::ChatGpt, Service::Claude, Service::Gemini]
+        .into_iter()
+        .filter_map(|service| {
+            let service_candidates = candidates
+                .iter()
+                .filter(|candidate| candidate.service == service)
+                .collect::<Vec<_>>();
+            if service_candidates.is_empty() {
+                return None;
+            }
+
+            let history_list = endpoint_observation_for(&service_candidates, "history_list");
+            let conversation_detail =
+                endpoint_observation_for(&service_candidates, "conversation_detail");
+            let generation_stream = endpoint_observation_for(&service_candidates, "stream");
+            let auth_indicators = merged_candidate_values(&service_candidates, |candidate| {
+                &candidate.auth_indicators
+            });
+            let pagination_indicators = merged_candidate_values(&service_candidates, |candidate| {
+                &candidate.pagination_indicators
+            });
+            let notes = observation_notes(
+                &service_candidates,
+                history_list.as_ref(),
+                conversation_detail.as_ref(),
+                generation_stream.as_ref(),
+                &auth_indicators,
+            );
+
+            Some(BrowserTraceNetworkServiceObservation {
+                service,
+                history_list,
+                conversation_detail,
+                generation_stream,
+                auth_indicators,
+                pagination_indicators,
+                notes,
+            })
+        })
+        .collect()
+}
+
+fn endpoint_observation_for(
+    candidates: &[&BrowserTraceNetworkCandidate],
+    likelihood: &str,
+) -> Option<BrowserTraceNetworkEndpointObservation> {
+    let candidate = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.likelihood == likelihood)
+        .min_by(|a, b| {
+            endpoint_observation_rank(a)
+                .cmp(&endpoint_observation_rank(b))
+                .then_with(|| a.endpoint_template.cmp(&b.endpoint_template))
+                .then_with(|| a.method.cmp(&b.method))
+        })?;
+
+    Some(BrowserTraceNetworkEndpointObservation {
+        method: candidate.method.clone(),
+        endpoint_template: candidate.endpoint_template.clone(),
+        transport: candidate.transport.clone(),
+        api_family: candidate.api_family.clone(),
+        direct_call_risk: candidate.direct_call_risk.clone(),
+        integration_policy: candidate.integration_policy.clone(),
+        auth_indicators: candidate.auth_indicators.clone(),
+        pagination_indicators: candidate.pagination_indicators.clone(),
+        request_shape: candidate.request_shape.clone(),
+        status: candidate.status,
+        mime_type: candidate.mime_type.clone(),
+    })
+}
+
+fn endpoint_observation_rank(candidate: &BrowserTraceNetworkCandidate) -> (u8, u8, u8) {
+    (
+        if matches!(candidate.status, Some(200..=299)) {
+            0
+        } else {
+            1
+        },
+        if candidate.auth_indicators.is_empty() {
+            1
+        } else {
+            0
+        },
+        if candidate.pagination_indicators.is_empty() {
+            1
+        } else {
+            0
+        },
+    )
+}
+
+fn merged_candidate_values(
+    candidates: &[&BrowserTraceNetworkCandidate],
+    values: impl Fn(&BrowserTraceNetworkCandidate) -> &[String],
+) -> Vec<String> {
+    let mut merged = Vec::new();
+    for candidate in candidates {
+        for value in values(candidate) {
+            if !merged.contains(value) {
+                merged.push(value.clone());
+            }
+        }
+    }
+    merged
+}
+
+fn observation_notes(
+    candidates: &[&BrowserTraceNetworkCandidate],
+    history_list: Option<&BrowserTraceNetworkEndpointObservation>,
+    conversation_detail: Option<&BrowserTraceNetworkEndpointObservation>,
+    generation_stream: Option<&BrowserTraceNetworkEndpointObservation>,
+    auth_indicators: &[String],
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if history_list.is_none() {
+        notes.push("history_list_not_observed".to_owned());
+    }
+    if conversation_detail.is_none() {
+        notes.push("conversation_detail_not_observed".to_owned());
+    }
+    if generation_stream.is_some()
+        || candidates
+            .iter()
+            .any(|candidate| candidate.integration_policy == "do_not_call_directly")
+    {
+        notes.push("generation_or_streaming_endpoint_present".to_owned());
+    }
+    if auth_indicators.is_empty() {
+        notes.push("auth_not_observed".to_owned());
+    }
+    notes
+}
+
 fn transport(method: &str, resource_type: Option<&str>, mime_type: Option<&str>) -> String {
     let resource_type = resource_type.unwrap_or_default();
     let mime_type = mime_type.unwrap_or_default();
@@ -848,6 +1013,27 @@ mod tests {
 
         assert_eq!(report.files_analyzed, 2);
         assert_eq!(report.requests_analyzed, 2);
+        assert_eq!(report.service_observations.len(), 1);
+        assert_eq!(report.service_observations[0].service, Service::ChatGpt);
+        assert_eq!(
+            report.service_observations[0]
+                .history_list
+                .as_ref()
+                .map(|endpoint| endpoint.endpoint_template.as_str()),
+            Some("https://chatgpt.com/backend-api/conversations?offset&limit")
+        );
+        assert!(report.service_observations[0].conversation_detail.is_none());
+        assert_eq!(
+            report.service_observations[0].auth_indicators,
+            vec!["authorization_header", "cookie_header"]
+        );
+        assert_eq!(
+            report.service_observations[0].pagination_indicators,
+            vec!["offset:offset", "limit:limit"]
+        );
+        assert!(report.service_observations[0]
+            .notes
+            .contains(&"conversation_detail_not_observed".to_owned()));
         assert_eq!(
             report.service_summaries,
             vec![BrowserTraceNetworkServiceSummary {
@@ -909,7 +1095,7 @@ mod tests {
         fs::create_dir_all(&root)?;
         fs::write(
             root.join("raw.ndjson"),
-            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"claude-1","type":"XHR","request":{"method":"POST","url":"https://claude.ai/api/organizations/abc/chat_conversations/def"}}}"#,
+            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"claude-1","type":"XHR","request":{"method":"POST","url":"https://claude.ai/api/organizations/org123456789/chat_conversations/conv123456789"}}}"#,
         )?;
 
         let report = analyze_browser_trace_network_path(&root)?;
@@ -928,6 +1114,17 @@ mod tests {
             report.service_summaries[0].investigate_before_use_candidates,
             1
         );
+        assert_eq!(
+            report.service_observations[0]
+                .conversation_detail
+                .as_ref()
+                .map(|endpoint| endpoint.endpoint_template.as_str()),
+            Some("https://claude.ai/api/organizations/{id}/chat_conversations/{id}")
+        );
+        assert!(report.service_observations[0].history_list.is_none());
+        assert!(report.service_observations[0]
+            .notes
+            .contains(&"auth_not_observed".to_owned()));
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
@@ -956,6 +1153,16 @@ mod tests {
             report.service_summaries[0].do_not_call_directly_candidates,
             1
         );
+        assert_eq!(
+            report.service_observations[0]
+                .generation_stream
+                .as_ref()
+                .map(|endpoint| endpoint.integration_policy.as_str()),
+            Some("do_not_call_directly")
+        );
+        assert!(report.service_observations[0]
+            .notes
+            .contains(&"generation_or_streaming_endpoint_present".to_owned()));
         assert_eq!(
             report.candidates[0].integration_policy,
             "do_not_call_directly"

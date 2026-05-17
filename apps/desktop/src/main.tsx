@@ -121,10 +121,35 @@ type BrowserTraceNetworkServiceSummary = {
   do_not_call_directly_candidates: number;
 };
 
+type BrowserTraceNetworkEndpointObservation = {
+  method: string;
+  endpoint_template: string;
+  transport: string;
+  api_family: string;
+  direct_call_risk: string;
+  integration_policy: string;
+  auth_indicators: string[];
+  pagination_indicators: string[];
+  request_shape: string[];
+  status: number | null;
+  mime_type: string | null;
+};
+
+type BrowserTraceNetworkServiceObservation = {
+  service: Service;
+  history_list: BrowserTraceNetworkEndpointObservation | null;
+  conversation_detail: BrowserTraceNetworkEndpointObservation | null;
+  generation_stream: BrowserTraceNetworkEndpointObservation | null;
+  auth_indicators: string[];
+  pagination_indicators: string[];
+  notes: string[];
+};
+
 type BrowserTraceNetworkAnalysisResponse = {
   files_analyzed: number;
   requests_analyzed: number;
   service_summaries: BrowserTraceNetworkServiceSummary[];
+  service_observations: BrowserTraceNetworkServiceObservation[];
   policy_buckets: BrowserTraceNetworkBucket[];
   candidates: BrowserTraceNetworkCandidate[];
 };
@@ -860,6 +885,27 @@ function App() {
             ))}
           </ol>
         )}
+        {networkTraceReport && networkTraceReport.service_observations.length > 0 && (
+          <ol className="trace-observations">
+            {networkTraceReport.service_observations.map((observation) => (
+              <li key={observation.service}>
+                <strong>{serviceLabel[observation.service]}</strong>
+                <div className="trace-observation-endpoints">
+                  {renderObservedEndpoint("履歴一覧", observation.history_list)}
+                  {renderObservedEndpoint("会話本文", observation.conversation_detail)}
+                  {renderObservedEndpoint("生成stream", observation.generation_stream)}
+                </div>
+                <small>
+                  認証 {formatObservationValues(observation.auth_indicators)} / ページング{" "}
+                  {formatObservationValues(observation.pagination_indicators)}
+                  {observation.notes.length > 0
+                    ? ` / ${observation.notes.map(networkObservationNoteLabel).join(" / ")}`
+                    : ""}
+                </small>
+              </li>
+            ))}
+          </ol>
+        )}
         {networkTraceReport && networkTraceReport.candidates.length > 0 && (
           <ol className="trace-network-candidates">
             {networkTraceReport.candidates.slice(0, 8).map((candidate) => (
@@ -1022,6 +1068,49 @@ function networkPolicyLabel(value: string) {
     browser_session_only: "ブラウザセッション内限定",
     investigate_before_use: "要調査",
     do_not_call_directly: "直接利用しない",
+  };
+
+  return labels[value] ?? value;
+}
+
+function renderObservedEndpoint(
+  label: string,
+  endpoint: BrowserTraceNetworkEndpointObservation | null,
+) {
+  if (!endpoint) {
+    return (
+      <div className="trace-observation-endpoint">
+        <span>{label}</span>
+        <em>未観測</em>
+      </div>
+    );
+  }
+
+  return (
+    <div className="trace-observation-endpoint">
+      <span>{label}</span>
+      <code>{endpoint.endpoint_template}</code>
+      <small>
+        {endpoint.method} / {networkPolicyLabel(endpoint.integration_policy)} /{" "}
+        {networkRiskLabel(endpoint.direct_call_risk)}
+        {endpoint.pagination_indicators.length > 0
+          ? ` / ${endpoint.pagination_indicators.join(", ")}`
+          : ""}
+      </small>
+    </div>
+  );
+}
+
+function formatObservationValues(values: string[]) {
+  return values.length > 0 ? values.join(", ") : "未観測";
+}
+
+function networkObservationNoteLabel(value: string) {
+  const labels: Record<string, string> = {
+    history_list_not_observed: "履歴一覧未観測",
+    conversation_detail_not_observed: "本文未観測",
+    generation_or_streaming_endpoint_present: "生成系あり",
+    auth_not_observed: "認証未観測",
   };
 
   return labels[value] ?? value;
