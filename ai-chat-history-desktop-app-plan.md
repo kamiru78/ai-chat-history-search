@@ -945,6 +945,67 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - [ ] Enterprise/Business系アカウント向けに、公式管理者API/監査エクスポート/管理者提供ファイルの取り込み可能性を調査する。
 - [ ] デスクトップアプリやモバイルアプリ由来の履歴がWeb UIまたは公式エクスポートに同期される範囲を調査する。
 
+### 新セッション引き継ぎ: browser-trace実観測
+
+現在の状態:
+
+- `browser-trace` skill は `/Users/a13681/.codex/skills/browser-trace` にインストール済み。
+- 動作前提は確認済み。Node は `v20.19.4`、`browse` は `0.6.0`、`browse cdp` と `jq` は利用可能。
+- 新しいCodexセッションで skill として認識させるには、Codex を再起動する。
+- アプリ側には `Network Trace` 解析導線があり、browser-trace の `.o11y/<run-id>` ディレクトリを指定すると、サービス別の候補、代表endpoint、認証/ページング手掛かり、観測メモMarkdownを表示できる。
+- 観測メモMarkdownはUIの `コピー` ボタンで取得できる。
+
+ユーザーが次にやること:
+
+1. Codex を再起動する。再起動後に `browser-trace` skill が使える状態になる。
+2. ログイン用の隔離Chromeを起動する。
+
+   ```bash
+   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+     --remote-debugging-port=9222 \
+     --user-data-dir=/tmp/ai-chat-history-o11y \
+     about:blank
+   ```
+
+3. 起動したChromeで ChatGPT / Claude / Gemini に手動ログインする。
+4. 別ターミナルで `browser-trace` skill ディレクトリに移動し、captureを開始する。
+
+   ```bash
+   cd /Users/a13681/.codex/skills/browser-trace
+   node scripts/start-capture.mjs 9222 llm-history-observation
+   ```
+
+5. 同じChromeで、各サービスごとに以下を最低1回ずつ実行する。
+
+   - 履歴一覧を開く。
+   - 既存会話を1つ開く。
+   - 履歴の追加読み込み、ページング、スクロールロードがあれば実行する。
+   - 新規メッセージ送信など、生成streamが出る操作を1回実行する。
+
+6. captureを停止し、CDPログを分割する。
+
+   ```bash
+   node scripts/stop-capture.mjs llm-history-observation
+   node scripts/bisect-cdp.mjs llm-history-observation
+   ```
+
+7. デスクトップアプリの `Network Trace` に `/Users/a13681/.codex/skills/browser-trace/.o11y/llm-history-observation` を指定して `解析` を押す。
+8. 表示された `観測メモMarkdown` を `コピー` し、この計画メモの実観測結果欄として貼る。
+
+次のCodexがやること:
+
+- ユーザーが貼った観測メモMarkdownをもとに、ChatGPT / Claude / Gemini ごとに、履歴一覧API候補、会話本文API候補、ページング方式、認証方式、生成stream endpointを整理する。
+- 公式/安定APIとして扱える候補があるかを確認する。判断できないものは `ブラウザセッション内限定` または `要調査` に留める。
+- `do_not_call_directly` に分類された生成stream endpointを、履歴取得adapterの直接呼び出し候補にしない。
+- アプリ本体がCookieやセッショントークンを保存する直接API adapterには、観測結果と安全性判断が揃うまで進まない。
+- 必要なら `crates/ai-chat-history-core/src/browser_trace_network.rs` の分類ルールを、実観測結果に合わせて characterization test 付きで調整する。
+
+実観測結果貼り付け欄:
+
+```md
+<!-- Network Trace UI の「観測メモMarkdown」をここに貼る -->
+```
+
 ## 8.4 Phase 3: 品質改善
 
 - [x] 重複会話の統合ロジックを改善する。
