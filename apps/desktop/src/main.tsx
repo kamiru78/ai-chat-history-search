@@ -82,6 +82,11 @@ type BrowserTracePreviewResponse = {
   messages_replaced: number;
 };
 
+type BrowserTraceCaptureScriptResponse = {
+  script: string;
+  target_hosts: string[];
+};
+
 type DeleteOfficialImportBodiesResponse = {
   database_path: string;
   conversations_updated: number;
@@ -154,6 +159,13 @@ function App() {
   const [browserTracePath, setBrowserTracePath] = useState("");
   const [browserTracePreview, setBrowserTracePreview] =
     useState<BrowserTracePreviewResponse | null>(null);
+  const [traceCaptureService, setTraceCaptureService] = useState<Service>("chatgpt");
+  const [traceCaptureAccountLabel, setTraceCaptureAccountLabel] = useState("");
+  const [traceCaptureWorkspaceLabel, setTraceCaptureWorkspaceLabel] = useState("");
+  const [traceCaptureMaxConversations, setTraceCaptureMaxConversations] = useState("10");
+  const [traceCaptureMaxMessages, setTraceCaptureMaxMessages] = useState("200");
+  const [traceCaptureHosts, setTraceCaptureHosts] = useState<string[]>([]);
+  const [traceCaptureLog, setTraceCaptureLog] = useState<string[]>([]);
 
   useEffect(() => {
     void refreshMetadata();
@@ -486,6 +498,50 @@ function App() {
     }
   }
 
+  async function copyBrowserTraceCaptureScript() {
+    const maxConversations = parsePositiveInteger(
+      traceCaptureMaxConversations,
+      "最大会話数",
+    );
+    const maxMessagesPerConversation = parsePositiveInteger(
+      traceCaptureMaxMessages,
+      "最大本文数",
+    );
+    if (maxConversations === null || maxMessagesPerConversation === null) {
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<BrowserTraceCaptureScriptResponse>(
+        "build_browser_trace_capture_script",
+        {
+          service: traceCaptureService,
+          accountLabel: traceCaptureAccountLabel,
+          workspaceLabel: traceCaptureWorkspaceLabel,
+          maxConversations,
+          maxMessagesPerConversation,
+        },
+      );
+      await writeClipboard(response.script);
+      setTraceCaptureHosts(response.target_hosts);
+      addTraceCaptureLog(
+        `${serviceLabel[traceCaptureService]} / ${formatNumber(
+          maxConversations,
+        )}会話 / ${formatNumber(maxMessagesPerConversation)}本文`,
+      );
+      setStatus(
+        `Browser Trace PoCスクリプトをコピーしました（対象: ${response.target_hosts.join(
+          ", ",
+        )}）`,
+      );
+    } catch (error) {
+      recordError("Browser Traceスクリプト生成", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   async function deleteOfficialImportBodies() {
     const confirmed = window.confirm(
       "公式エクスポート由来の本文だけを削除します。会話タイトルとURLは残ります。続行しますか？",
@@ -577,6 +633,21 @@ function App() {
 
   function toggleBrowser(browser: string) {
     setSelectedBrowsers((current) => toggleValue(current, browser));
+  }
+
+  function parsePositiveInteger(value: string, label: string) {
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      setStatus(`${label}は1以上の整数を入力してください`);
+      return null;
+    }
+
+    return parsed;
+  }
+
+  function addTraceCaptureLog(message: string) {
+    const occurredAt = new Date().toLocaleTimeString();
+    setTraceCaptureLog((current) => [`${occurredAt} ${message}`, ...current].slice(0, 6));
   }
 
   return (
@@ -710,6 +781,73 @@ function App() {
             DB削除
           </button>
         </div>
+        <div className="trace-capture-row" aria-label="Browser Trace Capture">
+          <div className="trace-service-group" aria-label="Browser Trace対象サービス">
+            {(Object.keys(serviceLabel) as Service[]).map((service) => (
+              <button
+                className={traceCaptureService === service ? "active" : ""}
+                key={service}
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  setTraceCaptureService(service);
+                  setTraceCaptureHosts([]);
+                }}
+              >
+                {serviceLabel[service]}
+              </button>
+            ))}
+          </div>
+          <label>
+            アカウント
+            <input
+              value={traceCaptureAccountLabel}
+              onChange={(event) => setTraceCaptureAccountLabel(event.target.value)}
+              disabled={isBusy}
+              placeholder="Work"
+            />
+          </label>
+          <label>
+            Workspace
+            <input
+              value={traceCaptureWorkspaceLabel}
+              onChange={(event) => setTraceCaptureWorkspaceLabel(event.target.value)}
+              disabled={isBusy}
+              placeholder={serviceLabel[traceCaptureService]}
+            />
+          </label>
+          <label>
+            最大会話
+            <input
+              inputMode="numeric"
+              value={traceCaptureMaxConversations}
+              onChange={(event) => setTraceCaptureMaxConversations(event.target.value)}
+              disabled={isBusy}
+            />
+          </label>
+          <label>
+            最大本文
+            <input
+              inputMode="numeric"
+              value={traceCaptureMaxMessages}
+              onChange={(event) => setTraceCaptureMaxMessages(event.target.value)}
+              disabled={isBusy}
+            />
+          </label>
+          <button type="button" disabled={isBusy} onClick={copyBrowserTraceCaptureScript}>
+            スクリプトコピー
+          </button>
+          {traceCaptureHosts.length > 0 && (
+            <span className="trace-capture-hosts">対象 {traceCaptureHosts.join(" / ")}</span>
+          )}
+        </div>
+        {traceCaptureLog.length > 0 && (
+          <ol className="trace-capture-log">
+            {traceCaptureLog.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ol>
+        )}
         <div className="status-row">{isBusy ? "処理中..." : status}</div>
       </section>
 
@@ -866,6 +1004,27 @@ function toggleValue<T>(values: T[], value: T) {
   }
 
   return [...values, value];
+}
+
+async function writeClipboard(value: string) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.left = "-9999px";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+
+  if (!copied) {
+    throw new Error("クリップボードにコピーできませんでした");
+  }
 }
 
 function formatNumber(value: number) {
