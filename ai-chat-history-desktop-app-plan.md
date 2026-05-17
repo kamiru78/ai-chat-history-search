@@ -1051,6 +1051,15 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - 生成stream endpointは全サービスで `do_not_call_directly` を維持し、履歴取得adapterの直接呼び出し候補から除外する。
 - 今回の実観測では、アプリ本体から直接呼べる公式/安定APIとして扱える候補は確認できなかった。当面は公式エクスポート、ブラウザ拡張/DOM capture、管理者提供データ取り込みを優先する。
 
+追加観測結果:
+
+- run directory: `/Users/a13681/.codex/skills/browser-trace/.o11y/llm-history-deep-20260517`
+- 操作: ログイン済みChromeをCDPで操作し、ChatGPT / Claude / Gemini それぞれで履歴表示、既存会話表示、履歴リストスクロールを実行した。新規メッセージ送信は副作用を避けるため未実施。
+- ChatGPT: 会話本文取得候補として `GET https://chatgpt.com/backend-api/conversation/{conversation_id}` を観測した。前回代表候補だった `POST /backend-api/conversation/init` は会話表示時の補助APIであり、本文取得の第一候補ではない。履歴一覧は `GET /backend-api/conversations?offset=0&limit=28&order=updated&is_archived=false&is_starred=false`、プロジェクト/GPT別履歴は `GET /backend-api/gizmos/{gizmo_id}/conversations?cursor=0`。認証は `Authorization`、`OAI-Session-Id`、`OAI-Device-Id` などのセッション依存ヘッダーを伴うため、直接API adapter候補にはしない。
+- Claude: 会話本文取得候補として `GET https://claude.ai/api/organizations/{organization_id}/chat_conversations/{conversation_id}?tree=True&rendering_mode=messages&render_all_tools=true&consistency=strong` を観測した。履歴一覧は `GET /api/organizations/{organization_id}/chat_conversations_v2?limit=30&offset=0&consistency=eventual`、追加読み込みで `offset=30` / `offset=60` を観測した。前回の `POST /title` は本文取得候補から外す。Cookieベース認証が明示ヘッダーに出ていないだけの可能性が高く、`investigate_before_use` のままにする。
+- Gemini: 既存会話表示で `POST https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=hNvQHb&source-path=/app/{conversation_id}` を観測した。`f.req` には `c_{conversation_id}` が含まれるため、会話本文取得候補として扱える可能性がある。履歴スクロールでは `rpcids=MaZiqc` を観測し、`f.req` に件数らしき `20` とページングトークンらしき長い文字列が含まれる。Geminiは単一REST endpointではなく `batchexecute` + RPC ID + form body の解析が必要。
+- 追加観測により、Web UI内部APIの解析可能性は上がった。ただし3サービスとも公式/安定APIとは言えず、アプリ本体が認証情報を保存して直接呼ぶ設計には進めない。実装するなら、ログイン済みブラウザセッション内でユーザー操作に追従して取得するcapture adapter、またはブラウザ拡張/DOM captureを優先する。
+
 ## 8.4 Phase 3: 品質改善
 
 - [x] 重複会話の統合ロジックを改善する。
