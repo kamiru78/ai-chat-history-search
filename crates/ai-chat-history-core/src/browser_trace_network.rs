@@ -25,10 +25,17 @@ pub struct BrowserTraceNetworkCandidate {
     pub url: String,
     pub host: String,
     pub path: String,
+    pub endpoint_template: String,
     pub status: Option<u16>,
+    pub transport: String,
+    pub api_family: String,
     pub resource_type: Option<String>,
     pub mime_type: Option<String>,
     pub request_id: Option<String>,
+    pub auth_indicators: Vec<String>,
+    pub pagination_indicators: Vec<String>,
+    pub request_shape: Vec<String>,
+    pub direct_call_risk: String,
     pub likelihood: String,
     pub evidence: Vec<String>,
 }
@@ -40,10 +47,16 @@ struct CandidateAccumulator {
     url: String,
     host: String,
     path: String,
+    endpoint_template: String,
     status: Option<u16>,
+    transport: String,
+    api_family: String,
     resource_type: Option<String>,
     mime_type: Option<String>,
     request_id: Option<String>,
+    header_names: Vec<String>,
+    query_names: Vec<String>,
+    request_shape: Vec<String>,
 }
 
 pub fn analyze_browser_trace_network_path(path: &Path) -> Result<BrowserTraceNetworkReport> {
@@ -188,6 +201,7 @@ fn candidate_from_request(
     url: &str,
 ) -> Option<CandidateAccumulator> {
     let (service, host, path) = service_host_path(url)?;
+    let endpoint_template = endpoint_template(url);
     let request_method = request
         .get("method")
         .and_then(Value::as_str)
@@ -197,6 +211,8 @@ fn candidate_from_request(
         .get("type")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
+    let header_names = header_names(request.get("headers"));
+    let request_shape = request_shape(request, &path);
     if !is_api_like(method, &path, resource_type.as_deref(), None) {
         return None;
     }
@@ -207,10 +223,16 @@ fn candidate_from_request(
         url: url.to_owned(),
         host,
         path,
+        endpoint_template,
         status: None,
+        transport: transport(method, resource_type.as_deref(), None),
+        api_family: api_family(method, url, None),
         resource_type,
         mime_type: None,
         request_id: request_id(params),
+        header_names,
+        query_names: query_names(url),
+        request_shape,
     })
 }
 
@@ -224,6 +246,7 @@ fn merge_response_candidate(
     let Some((service, host, path)) = service_host_path(url) else {
         return;
     };
+    let endpoint_template = endpoint_template(url);
     let mime_type = response
         .get("mimeType")
         .and_then(Value::as_str)
@@ -249,6 +272,12 @@ fn merge_response_candidate(
             if candidate.mime_type.is_none() {
                 candidate.mime_type = mime_type.clone();
             }
+            candidate.transport = transport(
+                method,
+                candidate.resource_type.as_deref(),
+                mime_type.as_deref(),
+            );
+            candidate.api_family = api_family(method, url, mime_type.as_deref());
         })
         .or_insert_with(|| CandidateAccumulator {
             service,
@@ -256,10 +285,16 @@ fn merge_response_candidate(
             url: url.to_owned(),
             host,
             path,
+            endpoint_template,
             status,
+            transport: transport(method, None, mime_type.as_deref()),
+            api_family: api_family(method, url, mime_type.as_deref()),
             resource_type: None,
             mime_type,
             request_id,
+            header_names: Vec::new(),
+            query_names: query_names(url),
+            request_shape: Vec::new(),
         });
 }
 
@@ -292,6 +327,112 @@ fn host_path(url: &str) -> Option<(String, String)> {
     let host = host.to_ascii_lowercase();
     let path = format!("/{}", tail.split(['?', '#']).next().unwrap_or_default());
     Some((host, path))
+}
+
+fn query_names(url: &str) -> Vec<String> {
+    let Some(query) = url.split_once('?').map(|(_, query)| query) else {
+        return Vec::new();
+    };
+
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('=').map(|(name, _)| name).or(Some(pair)))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .fold(Vec::new(), |mut names, name| {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+            names
+        })
+}
+
+fn header_names(headers: Option<&Value>) -> Vec<String> {
+    let Some(Value::Object(headers)) = headers else {
+        return Vec::new();
+    };
+
+    headers
+        .keys()
+        .map(|name| name.to_ascii_lowercase())
+        .fold(Vec::new(), |mut names, name| {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+            names
+        })
+}
+
+fn request_shape(request: &Value, path: &str) -> Vec<String> {
+    let mut shape = Vec::new();
+
+    if let Some(post_data) = request.get("postData").and_then(Value::as_str) {
+        let lower = post_data.to_ascii_lowercase();
+        if lower.contains("operationname") || lower.contains("query") && lower.contains("variables")
+        {
+            shape.push("graphql_body".to_owned());
+        } else if lower.trim_start().starts_with('{') || lower.trim_start().starts_with('[') {
+            shape.push("json_body".to_owned());
+        } else if lower.contains("=") && lower.contains("&") {
+            shape.push("form_body".to_owned());
+        } else {
+            shape.push("opaque_body".to_owned());
+        }
+    }
+
+    let lower_path = path.to_ascii_lowercase();
+    if lower_path.contains("/graphql") {
+        shape.push("graphql_endpoint".to_owned());
+    }
+    if lower_path.contains("/batchexecute") || lower_path.contains("/rpc") {
+        shape.push("rpc_endpoint".to_owned());
+    }
+
+    shape.sort();
+    shape.dedup();
+    shape
+}
+
+fn endpoint_template(url: &str) -> String {
+    let Some((host, path)) = host_path(url) else {
+        return url.to_owned();
+    };
+    let path = path
+        .split('/')
+        .map(|segment| {
+            if segment.is_empty() {
+                String::new()
+            } else if looks_like_identifier(segment) {
+                "{id}".to_owned()
+            } else {
+                segment.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let query_names = query_names(url);
+
+    if query_names.is_empty() {
+        format!("https://{host}{path}")
+    } else {
+        format!("https://{host}{path}?{}", query_names.join("&"))
+    }
+}
+
+fn looks_like_identifier(segment: &str) -> bool {
+    let stripped = segment.trim();
+    if stripped.len() < 8 {
+        return false;
+    }
+
+    let hexish = stripped
+        .chars()
+        .all(|character| character.is_ascii_hexdigit() || character == '-');
+    let opaque = stripped
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+
+    hexish || opaque && stripped.chars().any(|character| character.is_ascii_digit())
 }
 
 fn service_from_host(host: &str) -> Option<Service> {
@@ -351,18 +492,125 @@ fn has_static_extension(path: &str) -> bool {
 
 fn finalize_candidate(candidate: CandidateAccumulator) -> BrowserTraceNetworkCandidate {
     let (likelihood, evidence) = classify_candidate(&candidate);
+    let auth_indicators = auth_indicators(&candidate.header_names);
+    let pagination_indicators = pagination_indicators(&candidate.query_names, &candidate.path);
+    let direct_call_risk = direct_call_risk(&auth_indicators, &candidate.api_family);
     BrowserTraceNetworkCandidate {
         service: candidate.service,
         method: candidate.method,
         url: candidate.url,
         host: candidate.host,
         path: candidate.path,
+        endpoint_template: candidate.endpoint_template,
         status: candidate.status,
+        transport: candidate.transport,
+        api_family: candidate.api_family,
         resource_type: candidate.resource_type,
         mime_type: candidate.mime_type,
         request_id: candidate.request_id,
+        auth_indicators,
+        pagination_indicators,
+        request_shape: candidate.request_shape,
+        direct_call_risk,
         likelihood,
         evidence,
+    }
+}
+
+fn transport(method: &str, resource_type: Option<&str>, mime_type: Option<&str>) -> String {
+    let resource_type = resource_type.unwrap_or_default();
+    let mime_type = mime_type.unwrap_or_default();
+
+    if method.starts_with("Network.webSocket") || resource_type == "WebSocket" {
+        "websocket".to_owned()
+    } else if resource_type == "EventSource" || mime_type.contains("event-stream") {
+        "sse".to_owned()
+    } else if resource_type == "XHR" {
+        "xhr".to_owned()
+    } else if resource_type == "Fetch" {
+        "fetch".to_owned()
+    } else {
+        "http".to_owned()
+    }
+}
+
+fn api_family(method: &str, url: &str, mime_type: Option<&str>) -> String {
+    let lower_url = url.to_ascii_lowercase();
+    let mime_type = mime_type.unwrap_or_default().to_ascii_lowercase();
+
+    if method.starts_with("Network.webSocket") {
+        "websocket".to_owned()
+    } else if mime_type.contains("event-stream") {
+        "streaming_http".to_owned()
+    } else if lower_url.contains("/graphql") {
+        "graphql".to_owned()
+    } else if lower_url.contains("/batchexecute") || lower_url.contains("/rpc") {
+        "rpc".to_owned()
+    } else {
+        "rest".to_owned()
+    }
+}
+
+fn auth_indicators(header_names: &[String]) -> Vec<String> {
+    let mut indicators = Vec::new();
+    for name in header_names {
+        let indicator = match name.as_str() {
+            "authorization" => Some("authorization_header"),
+            "cookie" => Some("cookie_header"),
+            "x-csrf-token" | "x-xsrf-token" | "csrf-token" => Some("csrf_header"),
+            "x-openai-assistant-app-id" | "openai-sentinel-chat-requirements-token" => {
+                Some("service_session_header")
+            }
+            _ if name.contains("csrf") || name.contains("xsrf") => Some("csrf_header"),
+            _ if name.contains("token") => Some("token_header"),
+            _ => None,
+        };
+
+        if let Some(indicator) = indicator {
+            let indicator = indicator.to_owned();
+            if !indicators.contains(&indicator) {
+                indicators.push(indicator);
+            }
+        }
+    }
+
+    indicators
+}
+
+fn pagination_indicators(query_names: &[String], path: &str) -> Vec<String> {
+    let mut indicators = Vec::new();
+    for name in query_names {
+        let indicator = match name.as_str() {
+            "after" | "before" | "cursor" | "next" | "page_token" | "continue" => {
+                Some(format!("cursor:{name}"))
+            }
+            "offset" | "start" => Some(format!("offset:{name}")),
+            "limit" | "size" | "page_size" | "count" => Some(format!("limit:{name}")),
+            "page" => Some("page:page".to_owned()),
+            _ => None,
+        };
+
+        if let Some(indicator) = indicator {
+            if !indicators.contains(&indicator) {
+                indicators.push(indicator);
+            }
+        }
+    }
+
+    if path.to_ascii_lowercase().contains("pagination") {
+        indicators.push("path:pagination".to_owned());
+    }
+
+    indicators
+}
+
+fn direct_call_risk(auth_indicators: &[String], api_family: &str) -> String {
+    if auth_indicators.is_empty() {
+        "unknown_no_auth_seen".to_owned()
+    } else if api_family == "websocket" {
+        "session_bound_stream".to_owned()
+    } else {
+        "session_bound_auth".to_owned()
     }
 }
 
@@ -430,7 +678,7 @@ mod tests {
         fs::create_dir_all(&network_dir)?;
         fs::write(
             network_dir.join("requests.jsonl"),
-            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"1","type":"Fetch","request":{"method":"GET","url":"https://chatgpt.com/backend-api/conversations?offset=0"}}}"#
+            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"1","type":"Fetch","request":{"method":"GET","url":"https://chatgpt.com/backend-api/conversations?offset=0&limit=20","headers":{"Cookie":"redacted","Authorization":"Bearer redacted"}}}}"#
                 .to_owned()
                 + "\n"
                 + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"2","type":"Script","request":{"method":"GET","url":"https://chatgpt.com/assets/app.js"}}}"#
@@ -438,7 +686,7 @@ mod tests {
         )?;
         fs::write(
             network_dir.join("responses.jsonl"),
-            r#"{"method":"Network.responseReceived","params":{"requestId":"1","response":{"url":"https://chatgpt.com/backend-api/conversations?offset=0","status":200,"mimeType":"application/json"}}}"#,
+            r#"{"method":"Network.responseReceived","params":{"requestId":"1","response":{"url":"https://chatgpt.com/backend-api/conversations?offset=0&limit=20","status":200,"mimeType":"application/json"}}}"#,
         )?;
 
         let report = analyze_browser_trace_network_path(&root)?;
@@ -449,6 +697,21 @@ mod tests {
         assert_eq!(report.candidates[0].service, Service::ChatGpt);
         assert_eq!(report.candidates[0].status, Some(200));
         assert_eq!(report.candidates[0].likelihood, "history_list");
+        assert_eq!(report.candidates[0].transport, "fetch");
+        assert_eq!(report.candidates[0].api_family, "rest");
+        assert_eq!(
+            report.candidates[0].endpoint_template,
+            "https://chatgpt.com/backend-api/conversations?offset&limit"
+        );
+        assert_eq!(
+            report.candidates[0].auth_indicators,
+            vec!["authorization_header", "cookie_header"]
+        );
+        assert_eq!(
+            report.candidates[0].pagination_indicators,
+            vec!["offset:offset", "limit:limit"]
+        );
+        assert_eq!(report.candidates[0].direct_call_risk, "session_bound_auth");
         assert!(report.candidates[0]
             .evidence
             .contains(&"history/list path".to_owned()));

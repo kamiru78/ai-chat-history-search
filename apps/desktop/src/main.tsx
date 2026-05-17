@@ -88,10 +88,17 @@ type BrowserTraceNetworkCandidate = {
   url: string;
   host: string;
   path: string;
+  endpoint_template: string;
   status: number | null;
+  transport: string;
+  api_family: string;
   resource_type: string | null;
   mime_type: string | null;
   request_id: string | null;
+  auth_indicators: string[];
+  pagination_indicators: string[];
+  request_shape: string[];
+  direct_call_risk: string;
   likelihood: string;
   evidence: string[];
 };
@@ -814,9 +821,14 @@ function App() {
               <li key={`${candidate.method}-${candidate.url}`}>
                 <strong>{serviceLabel[candidate.service]}</strong>
                 <span>{candidate.method}</span>
-                <code>{candidate.path}</code>
+                <code>{candidate.endpoint_template}</code>
                 <small>
                   {networkLikelihoodLabel(candidate.likelihood)}
+                  {" / "}
+                  {networkRiskLabel(candidate.direct_call_risk)}
+                  {candidate.pagination_indicators.length > 0
+                    ? ` / ${candidate.pagination_indicators.join(", ")}`
+                    : ""}
                   {candidate.status ? ` / ${candidate.status}` : ""}
                   {candidate.mime_type ? ` / ${candidate.mime_type}` : ""}
                 </small>
@@ -943,6 +955,16 @@ function networkLikelihoodLabel(value: string) {
     conversation_detail: "会話本文候補",
     stream: "生成ストリーム候補",
     other_api: "API候補",
+  };
+
+  return labels[value] ?? value;
+}
+
+function networkRiskLabel(value: string) {
+  const labels: Record<string, string> = {
+    session_bound_auth: "セッション認証あり",
+    session_bound_stream: "セッション認証ストリーム",
+    unknown_no_auth_seen: "認証未検出",
   };
 
   return labels[value] ?? value;
