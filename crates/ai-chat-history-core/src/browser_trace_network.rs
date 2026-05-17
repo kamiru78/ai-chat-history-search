@@ -475,13 +475,53 @@ fn endpoint_template(url: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("/");
-    let query_names = query_names(url);
+    let query_parts = query_template_parts(url);
 
-    if query_names.is_empty() {
+    if query_parts.is_empty() {
         format!("https://{host}{path}")
     } else {
-        format!("https://{host}{path}?{}", query_names.join("&"))
+        format!("https://{host}{path}?{}", query_parts.join("&"))
     }
+}
+
+fn query_template_parts(url: &str) -> Vec<String> {
+    let Some(query) = url.split_once('?').map(|(_, query)| query) else {
+        return Vec::new();
+    };
+
+    query
+        .split('&')
+        .filter_map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let name = name.trim().to_ascii_lowercase();
+            if name.is_empty() {
+                return None;
+            }
+
+            if name == "rpcids" {
+                let rpcids = template_safe_query_value(value);
+                if !rpcids.is_empty() {
+                    return Some(format!("{name}={rpcids}"));
+                }
+            }
+
+            Some(name)
+        })
+        .fold(Vec::new(), |mut parts, part| {
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+            parts
+        })
+}
+
+fn template_safe_query_value(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | ',')
+        })
+        .collect()
 }
 
 fn looks_like_identifier(segment: &str) -> bool {
@@ -497,7 +537,10 @@ fn looks_like_identifier(segment: &str) -> bool {
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
 
-    hexish || opaque && stripped.chars().any(|character| character.is_ascii_digit())
+    hexish
+        || opaque
+            && !stripped.contains('_')
+            && stripped.chars().any(|character| character.is_ascii_digit())
 }
 
 fn service_from_host(host: &str) -> Option<Service> {
@@ -956,9 +999,10 @@ fn auth_indicators(header_names: &[String]) -> Vec<String> {
             "authorization" => Some("authorization_header"),
             "cookie" => Some("cookie_header"),
             "x-csrf-token" | "x-xsrf-token" | "csrf-token" => Some("csrf_header"),
-            "x-openai-assistant-app-id" | "openai-sentinel-chat-requirements-token" => {
-                Some("service_session_header")
-            }
+            "x-openai-assistant-app-id"
+            | "openai-sentinel-chat-requirements-token"
+            | "oai-session-id"
+            | "oai-device-id" => Some("service_session_header"),
             _ if name.contains("csrf") || name.contains("xsrf") => Some("csrf_header"),
             _ if name.contains("token") => Some("token_header"),
             _ => None,
@@ -1067,23 +1111,6 @@ fn classify_candidate(candidate: &CandidateAccumulator) -> (String, Vec<String>)
     let path = candidate.path.to_ascii_lowercase();
     let mut likelihood = "other_api";
 
-    if path.contains("/conversation/")
-        || path.contains("/conversations/")
-        || path.contains("chat_conversations/")
-    {
-        evidence.push("conversation path".to_owned());
-        likelihood = "conversation_detail";
-    }
-    if path.contains("conversations")
-        || path.contains("history")
-        || path.contains("recent")
-        || path.contains("recents")
-    {
-        evidence.push("history/list path".to_owned());
-        if likelihood != "conversation_detail" {
-            likelihood = "history_list";
-        }
-    }
     if path.contains("completion") || path.contains("stream") {
         evidence.push("stream/completion path".to_owned());
         likelihood = "stream";
@@ -1094,6 +1121,35 @@ fn classify_candidate(candidate: &CandidateAccumulator) -> (String, Vec<String>)
     {
         evidence.push("streaming transport".to_owned());
         likelihood = "stream";
+    }
+    if likelihood != "stream" {
+        if is_known_conversation_detail(candidate, &path) {
+            evidence.push("conversation detail endpoint".to_owned());
+            likelihood = "conversation_detail";
+        } else if is_known_history_list(candidate, &path) {
+            evidence.push("history/list endpoint".to_owned());
+            evidence.push("history/list path".to_owned());
+            likelihood = "history_list";
+        } else {
+            if !is_known_conversation_utility(candidate, &path)
+                && (path.contains("/conversation/")
+                    || path.contains("/conversations/")
+                    || path.contains("chat_conversations/"))
+            {
+                evidence.push("conversation path".to_owned());
+                likelihood = "conversation_detail";
+            }
+            if path.contains("conversations")
+                || path.contains("history")
+                || path.contains("recent")
+                || path.contains("recents")
+            {
+                evidence.push("history/list path".to_owned());
+                if likelihood != "conversation_detail" {
+                    likelihood = "history_list";
+                }
+            }
+        }
     }
     if matches!(
         candidate.resource_type.as_deref(),
@@ -1111,6 +1167,79 @@ fn classify_candidate(candidate: &CandidateAccumulator) -> (String, Vec<String>)
     }
 
     (likelihood.to_owned(), evidence)
+}
+
+fn is_known_conversation_detail(candidate: &CandidateAccumulator, path: &str) -> bool {
+    match candidate.service {
+        Service::ChatGpt => {
+            let Some(suffix) = path.strip_prefix("/backend-api/conversation/") else {
+                return false;
+            };
+            candidate.method == "GET"
+                && !suffix.is_empty()
+                && suffix != "init"
+                && !suffix.contains('/')
+        }
+        Service::Claude => {
+            let Some((_, suffix)) = path.split_once("/chat_conversations/") else {
+                return false;
+            };
+            candidate.method == "GET"
+                && !suffix.is_empty()
+                && !suffix.contains('/')
+                && !path.contains("chat_conversations_v2")
+        }
+        Service::Gemini => {
+            path == "/_/bardchatui/data/batchexecute"
+                && query_value(&candidate.url, "rpcids")
+                    .as_deref()
+                    .is_some_and(|rpcids| rpcids == "hNvQHb")
+        }
+    }
+}
+
+fn is_known_history_list(candidate: &CandidateAccumulator, path: &str) -> bool {
+    match candidate.service {
+        Service::ChatGpt => {
+            path == "/backend-api/conversations"
+                || path.starts_with("/backend-api/gizmos/") && path.ends_with("/conversations")
+        }
+        Service::Claude => path.contains("/chat_conversations_v2"),
+        Service::Gemini => {
+            path == "/_/bardchatui/data/batchexecute"
+                && query_value(&candidate.url, "rpcids")
+                    .as_deref()
+                    .is_some_and(|rpcids| rpcids == "MaZiqc")
+        }
+    }
+}
+
+fn is_known_conversation_utility(candidate: &CandidateAccumulator, path: &str) -> bool {
+    match candidate.service {
+        Service::ChatGpt => {
+            path == "/backend-api/conversation/init"
+                || path.starts_with("/backend-api/conversation/")
+                    && (path.ends_with("/textdocs") || path.ends_with("/stream_status"))
+        }
+        Service::Claude => {
+            let Some((_, suffix)) = path.split_once("/chat_conversations/") else {
+                return false;
+            };
+            suffix.contains('/') || matches!(suffix, "title" | "completion")
+        }
+        Service::Gemini => false,
+    }
+}
+
+fn query_value(url: &str, target_name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name.eq_ignore_ascii_case(target_name) {
+            return Some(value.to_owned());
+        }
+    }
+    None
 }
 
 fn likelihood_rank(value: &str) -> u8 {
@@ -1327,6 +1456,152 @@ mod tests {
         assert!(report.candidates[0]
             .policy_reasons
             .contains(&"generation_or_streaming_endpoint".to_owned()));
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn prefers_chatgpt_conversation_detail_over_init() -> Result<()> {
+        let root = temp_path("chatgpt-detail-network-report");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("raw.ndjson"),
+            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"conversation-detail","type":"Fetch","request":{"method":"GET","url":"https://chatgpt.com/backend-api/conversation/6a09907d-b654-8324-9867-28b13e0b244c","headers":{"Authorization":"Bearer redacted","OAI-Session-Id":"redacted","OAI-Device-Id":"redacted"}}}}"#
+                .to_owned()
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"conversation-detail","response":{"url":"https://chatgpt.com/backend-api/conversation/6a09907d-b654-8324-9867-28b13e0b244c","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"conversation-init","type":"Fetch","request":{"method":"POST","url":"https://chatgpt.com/backend-api/conversation/init","headers":{"Authorization":"Bearer redacted","OAI-Session-Id":"redacted","OAI-Device-Id":"redacted"}}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"conversation-init","response":{"url":"https://chatgpt.com/backend-api/conversation/init","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"history","type":"Fetch","request":{"method":"GET","url":"https://chatgpt.com/backend-api/conversations?offset=0&limit=28&order=updated&is_archived=false&is_starred=false","headers":{"Authorization":"Bearer redacted","OAI-Session-Id":"redacted","OAI-Device-Id":"redacted"}}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"history","response":{"url":"https://chatgpt.com/backend-api/conversations?offset=0&limit=28&order=updated&is_archived=false&is_starred=false","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"stream-status","type":"Fetch","request":{"method":"GET","url":"https://chatgpt.com/backend-api/conversation/6a09907d-b654-8324-9867-28b13e0b244c/stream_status","headers":{"Authorization":"Bearer redacted","OAI-Session-Id":"redacted","OAI-Device-Id":"redacted"}}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"stream-status","response":{"url":"https://chatgpt.com/backend-api/conversation/6a09907d-b654-8324-9867-28b13e0b244c/stream_status","status":200,"mimeType":"application/json"}}}"#,
+        )?;
+
+        let report = analyze_browser_trace_network_path(&root)?;
+        let observation = &report.service_observations[0];
+
+        assert_eq!(observation.service, Service::ChatGpt);
+        assert_eq!(
+            observation.conversation_detail.as_ref().map(|endpoint| (
+                endpoint.method.as_str(),
+                endpoint.endpoint_template.as_str()
+            )),
+            Some(("GET", "https://chatgpt.com/backend-api/conversation/{id}"))
+        );
+        assert_eq!(
+            observation
+                .history_list
+                .as_ref()
+                .map(|endpoint| endpoint.endpoint_template.as_str()),
+            Some("https://chatgpt.com/backend-api/conversations?offset&limit&order&is_archived&is_starred")
+        );
+        assert_eq!(
+            observation
+                .generation_stream
+                .as_ref()
+                .map(|endpoint| endpoint.endpoint_template.as_str()),
+            Some("https://chatgpt.com/backend-api/conversation/{id}/stream_status")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn classifies_claude_chat_conversations_v2_and_detail() -> Result<()> {
+        let root = temp_path("claude-v2-network-report");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("raw.ndjson"),
+            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"detail","type":"XHR","request":{"method":"GET","url":"https://claude.ai/api/organizations/603b6c4a-3b86-4f38-879e-3ab3d2638cf5/chat_conversations/87cc9170-6b14-420d-813a-32e2a244d98b?tree=True&rendering_mode=messages&render_all_tools=true&consistency=strong","headers":{"anthropic-client-version":"1.0.0","x-activity-session-id":"redacted"}}}}"#
+                .to_owned()
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"detail","response":{"url":"https://claude.ai/api/organizations/603b6c4a-3b86-4f38-879e-3ab3d2638cf5/chat_conversations/87cc9170-6b14-420d-813a-32e2a244d98b?tree=True&rendering_mode=messages&render_all_tools=true&consistency=strong","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"title","type":"XHR","request":{"method":"POST","url":"https://claude.ai/api/organizations/603b6c4a-3b86-4f38-879e-3ab3d2638cf5/chat_conversations/87cc9170-6b14-420d-813a-32e2a244d98b/title","headers":{"anthropic-client-version":"1.0.0","x-activity-session-id":"redacted"},"postData":"{\"title\":\"example\"}"}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"title","response":{"url":"https://claude.ai/api/organizations/603b6c4a-3b86-4f38-879e-3ab3d2638cf5/chat_conversations/87cc9170-6b14-420d-813a-32e2a244d98b/title","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"history","type":"XHR","request":{"method":"GET","url":"https://claude.ai/api/organizations/603b6c4a-3b86-4f38-879e-3ab3d2638cf5/chat_conversations_v2?limit=30&offset=30&consistency=eventual","headers":{"anthropic-client-version":"1.0.0","x-activity-session-id":"redacted"}}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"history","response":{"url":"https://claude.ai/api/organizations/603b6c4a-3b86-4f38-879e-3ab3d2638cf5/chat_conversations_v2?limit=30&offset=30&consistency=eventual","status":200,"mimeType":"application/json"}}}"#,
+        )?;
+
+        let report = analyze_browser_trace_network_path(&root)?;
+        let observation = &report.service_observations[0];
+
+        assert_eq!(observation.service, Service::Claude);
+        assert_eq!(
+            observation
+                .conversation_detail
+                .as_ref()
+                .map(|endpoint| (endpoint.method.as_str(), endpoint.endpoint_template.as_str())),
+            Some((
+                "GET",
+                "https://claude.ai/api/organizations/{id}/chat_conversations/{id}?tree&rendering_mode&render_all_tools&consistency",
+            ))
+        );
+        assert_eq!(
+            observation
+                .history_list
+                .as_ref()
+                .map(|endpoint| endpoint.endpoint_template.as_str()),
+            Some("https://claude.ai/api/organizations/{id}/chat_conversations_v2?limit&offset&consistency")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn classifies_gemini_batchexecute_rpcids() -> Result<()> {
+        let root = temp_path("gemini-batchexecute-network-report");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("raw.ndjson"),
+            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"gemini-detail","type":"XHR","request":{"method":"POST","url":"https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=hNvQHb&source-path=%2Fapp%2F3bb9828bcc045166&bl=boq_assistant-bard-web-server&f.sid=123&hl=ja&_reqid=1&rt=c","headers":{"Content-Type":"application/x-www-form-urlencoded","X-Same-Domain":"1"},"postData":"f.req=%5B%5B%5B%22hNvQHb%22%2C%22%5B%5C%22c_3bb9828bcc045166%5C%22%2C10%2Cnull%2C1%5D%22%2Cnull%2C%22generic%22%5D%5D%5D&at=redacted"}}}"#
+                .to_owned()
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"gemini-detail","response":{"url":"https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=hNvQHb&source-path=%2Fapp%2F3bb9828bcc045166&bl=boq_assistant-bard-web-server&f.sid=123&hl=ja&_reqid=1&rt=c","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"gemini-history","type":"XHR","request":{"method":"POST","url":"https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=MaZiqc&source-path=%2Fapp%2F3bb9828bcc045166&bl=boq_assistant-bard-web-server&f.sid=123&hl=ja&_reqid=2&rt=c","headers":{"Content-Type":"application/x-www-form-urlencoded","X-Same-Domain":"1"},"postData":"f.req=%5B%5B%5B%22MaZiqc%22%2C%22%5B20%2C%5C%22opaque_page_token%5C%22%5D%22%2Cnull%2C%22generic%22%5D%5D%5D&at=redacted"}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"gemini-history","response":{"url":"https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=MaZiqc&source-path=%2Fapp%2F3bb9828bcc045166&bl=boq_assistant-bard-web-server&f.sid=123&hl=ja&_reqid=2&rt=c","status":200,"mimeType":"application/json"}}}"#,
+        )?;
+
+        let report = analyze_browser_trace_network_path(&root)?;
+        let observation = &report.service_observations[0];
+
+        assert_eq!(observation.service, Service::Gemini);
+        assert_eq!(
+            observation
+                .conversation_detail
+                .as_ref()
+                .map(|endpoint| endpoint.endpoint_template.as_str()),
+            Some("https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=hNvQHb&source-path&bl&f.sid&hl&_reqid&rt")
+        );
+        assert_eq!(
+            observation
+                .history_list
+                .as_ref()
+                .map(|endpoint| endpoint.endpoint_template.as_str()),
+            Some("https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=MaZiqc&source-path&bl&f.sid&hl&_reqid&rt")
+        );
+        assert_eq!(
+            observation
+                .conversation_detail
+                .as_ref()
+                .map(|endpoint| endpoint.request_shape.as_slice()),
+            Some(["form_body".to_owned(), "rpc_endpoint".to_owned()].as_slice())
+        );
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
