@@ -12,7 +12,7 @@ ChatGPT、Claude、Gemini の会話履歴を、サービス横断で検索でき
 - 検索データは原則としてローカルに保存する。
 - 初期MVPではデスクトップアプリ単体で成立させる。
 - 公式エクスポート取り込みは、利用できるアカウントでは有効な補助導線として扱うが、唯一の本文取得手段にはしない。
-- 継続的な本文取得は、後続フェーズでブラウザ拡張機能、browser-traceによるWeb UI通信解析、将来の公式管理者API/監査エクスポート取り込みをcapture adapterとして追加して実現する。
+- 継続的な本文取得は、後続フェーズでブラウザ拡張機能とログイン済みWeb UIのブラウザセッション内で明示実行するWeb Session Captureをcapture adapterとして追加して実現する。browser-traceはその取得経路を調査・検証するための解析工程として扱う。
 - 過去の全会話を無制限に自動取得せず、ユーザーが明示的に対象サービス、対象アカウント、取得方式を選んだ範囲だけをインデックスする。
 - ChatGPT / Claude / Gemini 以外のページにはアクセスしない設計にする。
 
@@ -65,7 +65,7 @@ MVPでは、デスクトップアプリ単体で次を実現する。
 - browser-traceでログイン済みWeb UIのNetwork通信を観測し、履歴一覧・会話本文取得に使われるAPI候補、レスポンス形状、ページング、認証方式を解析する。
 - 解析したAPI候補を、アプリ本体から直接呼べる公式/安定API、ブラウザセッション内でのみ利用する取得経路、利用しない非公開APIに分類する。
 - 公式エクスポートが利用できるアカウントでは、過去会話本文の補完導線として取り込む。
-- Business/Enterprise系アカウントでは、公式管理者API、監査エクスポート、管理者提供ファイルがある場合だけ専用adapterで取り込む。
+- Business/Enterprise系アカウントでは、通常の個人向けエクスポートや管理者エクスポートを検索UXの主導線にしない。利用者本人がログイン済みWeb UIで確認できる履歴を、ブラウザセッション内で明示的に取り込む導線を優先する。
 - デスクトップアプリやモバイルアプリ由来の履歴は、公式エクスポート、同期先Web UI、またはユーザーが明示的に提供するローカルデータの調査から扱える範囲を見極める。
 - タイトル、URL、会話ID、本文、ロール、取得日時、取得元、取得状態をデスクトップアプリに送る。
 - ローカルDBに本文を保存する。
@@ -100,7 +100,7 @@ Phase 2:
     - Browser Extension
     - Official Export Import
     - Browser Trace Network Analysis
-    - Admin Export / Audit API Import
+    - Web Session Capture
     - App-local Data Adapter (research)
 ```
 
@@ -111,8 +111,8 @@ Phase 2:
 - デスクトップアプリなら複数ブラウザ、複数プロファイルを横断しやすい。
 - ローカルDB、検索UI、暗号化、バックアップなどをアプリ側で一元管理できる。
 - 拡張機能に過剰な履歴権限を与えずに済む。
-- 本文取得は対象サイトに限定したcontent script、browser-traceで判明した許可可能な取得経路、公式/管理者提供データの取り込みを使い分けられる。
-- 将来、拡張機能なしのタイトル検索/公式エクスポート取り込みモード、拡張機能ありの継続的な本文取得モード、Enterprise向けの管理者提供データ取り込みモードを併存できる。
+- 本文取得は対象サイトに限定したcontent script、browser-traceで判明したブラウザセッション内限定の取得経路、公式エクスポート取り込みを使い分けられる。
+- 将来、拡張機能なしのタイトル検索/公式エクスポート取り込みモード、拡張機能ありの継続的な本文取得モード、Enterprise向けのWeb Session Captureモードを併存できる。
 
 ## 6. 必要な追加調査
 
@@ -253,23 +253,24 @@ Gemini:
 - Tauri / Electron / SwiftUI / .NET MAUI等の配布手段
 - 拡張機能との同時インストール導線
 
-### 6.8 LLMサービスアプリ / Enterprise取得経路
+### 6.8 LLMサービスアプリ / Enterprise Web Session取得経路
 
-ブラウザ履歴と公式エクスポートだけでは、各サービスのデスクトップアプリ、モバイルアプリ、Business/Enterpriseアカウントの履歴を十分に扱えない。取得経路ごとに、利用可否、必要権限、取得できる粒度、規約・管理者ポリシー上の制約を調査する。
+ブラウザ履歴と公式エクスポートだけでは、各サービスのデスクトップアプリ、モバイルアプリ、Business/Enterpriseアカウントの履歴を十分に扱えない。検索は思い出した時に即時に使える必要があるため、管理者エクスポートや監査APIのような非同期・権限依存の経路は主導線にしない。優先するのは、利用者本人がログイン済みWeb UIで閲覧できる履歴を、ブラウザセッション内で明示的にローカルへ取り込む経路である。
 
 調査項目:
 
 - ChatGPT / Claude / Gemini のWeb版、デスクトップアプリ、モバイルアプリで履歴が同期される範囲
 - Business / Enterprise / Team / Workspaceアカウントで通常の個人向けデータエクスポートが使えるか
-- 管理者エクスポート、監査ログ、Compliance API相当の公式経路があるか
-- 管理者権限や監査権限が必要な場合の導線
+- ログイン済みWeb UIで、デスクトップ/モバイルアプリ由来の会話が履歴一覧・会話詳細として同期表示されるか
+- Web UIセッション内で、履歴一覧と会話本文を読み取り専用で取得できるか
+- ユーザーが開始・停止・対象範囲を指定できる取り込み導線にできるか
 - 公式エクスポートで会話本文、添付ファイル名、プロジェクト/ワークスペース情報、分岐、共有リンクが含まれるか
 - デスクトップアプリがローカルに保持するキャッシュや設定を、利用規約とユーザー同意の範囲で取り込めるか
 - モバイルアプリ内部データを直接読むのではなく、同期済みWeb UIや公式エクスポートから補完できるか
 
 ### 6.9 Browser Trace Network API Analysis
 
-browser-traceは、本番アプリの隠れたスクレイピング機能ではなく、Web UIが利用しているNetwork通信を観測し、履歴取得API候補を調査するための解析工程として扱う。目的は、公式エクスポートが使えないアカウントや、ブラウザ拡張だけでは初回の過去会話補完が弱いケースで、どの取得経路が安全かを見極めること。
+browser-traceは、本番アプリの隠れたスクレイピング機能ではなく、Web UIが利用しているNetwork通信を観測し、履歴取得API候補を調査するための解析工程として扱う。目的は、公式エクスポートが使えないアカウントや、ブラウザ拡張だけでは初回の過去会話補完が弱いケースで、どの取得経路をWeb Session Captureとして安全に使えるかを見極めること。
 
 調査項目:
 
@@ -463,6 +464,7 @@ source_type例:
 - `official_export`
 - `browser_extension`
 - `browser_trace`
+- `web_session_capture`（Web Session Capture実装時に追加）
 - `admin_export`
 - `app_local_data`
 
@@ -573,16 +575,16 @@ MVPの簡易ランキング:
 
 ## 7.8 本文抽出設計
 
-本文抽出はcapture adapterごとに行い、共通の正規化層で `conversations` / `messages` に保存する。ブラウザ拡張機能のcontent scriptは継続取得向け、browser-trace Network解析はWeb UIの履歴取得API候補の調査向け、公式/管理者エクスポートはファイル取り込み向けに分ける。
+本文抽出はcapture adapterごとに行い、共通の正規化層で `conversations` / `messages` に保存する。ブラウザ拡張機能のcontent scriptとWeb Session Captureは継続取得向け、browser-trace Network解析はWeb UIの履歴取得API候補の調査向け、公式エクスポートはファイル取り込み向けに分ける。
 
 adapter共通の主な処理:
 
 - 対象サイト上でのみ実行する。
-- DOM、公式エクスポート、管理者提供ファイルなど取得元ごとの形式からメッセージ単位で抽出する。
+- DOM、Web UIセッション内の読み取り専用レスポンス、公式エクスポートなど取得元ごとの形式からメッセージ単位で抽出する。
 - user / assistant / system相当のroleを可能な範囲で判定する。
 - document.title、location.href、会話ID、取得元、取得時刻を同時に送る。
 - ブラウザ拡張機能ではMutationObserverで本文の更新を検知する。
-- browser-trace Network解析ではCDPのNetworkイベントから履歴一覧・会話本文取得API候補を抽出し、公式/非公式、認証方式、直接呼び出し可否を評価する。
+- browser-trace Network解析ではCDPのNetworkイベントから履歴一覧・会話本文取得API候補を抽出し、公式/非公式、認証方式、ブラウザセッション内限定で扱うべきかを評価する。
 - debounce、rate limit、件数上限で過剰送信や過剰アクセスを避ける。
 - 同一会話の重複メッセージをアプリ側で統合する。
 - 本文が未完全な可能性がある場合はcapture_statusをpartialにする。
@@ -613,6 +615,42 @@ adapter共通の主な処理:
 }
 ```
 
+### 7.8.1 ChatGPT Enterprise Web Session Capture
+
+ChatGPT Enterpriseでの主導線は、管理者エクスポートではなくWeb Session Captureにする。目的は、ユーザーが検索したいと思った時点でローカルDBを即時検索できる状態を作ることであり、手続き待ちや管理者依頼を前提にしない。
+
+UX:
+
+- 初回セットアップでは、ChatGPTを使っているブラウザに専用拡張機能またはブラウザ連携を入れる。
+- ユーザーはChatGPT Webにログインした状態で、デスクトップアプリまたは拡張機能から `ChatGPTを更新` を押す。
+- 取り込み対象は `現在開いている会話`、`最近更新された会話`、`期間指定`、`最大件数` から選べるようにする。
+- 取り込み中は件数、進捗、停止ボタン、最後に取得した時刻を表示する。
+- 取り込み後の検索はローカルSQLite/FTSで即時に行う。次回以降は差分更新だけにする。
+
+取得方式:
+
+- 対象ドメインは `https://chatgpt.com/*` と `https://chat.openai.com/*` に限定する。
+- アプリ本体はCookie、Authorization header、セッショントークン、パスワードを保存しない。
+- Web UI内部APIを使う場合でも、呼び出しはログイン済みブラウザセッション内に限定し、レスポンス本文を正規化した会話データだけをデスクトップアプリへ渡す。
+- 生成、送信、削除、共有、設定変更など副作用のあるendpointは呼ばない。
+- generation stream endpointは履歴取得候補にしない。
+- サービス側変更で壊れる前提を置き、観測fixtureとcharacterization testでレスポンス変化を検知する。
+
+データ連携:
+
+- 初期実装では、既存の `browser_trace` JSON取り込み形式をWeb Session Captureの中間フォーマットとして再利用してよい。
+- プロダクト機能としては `web_session_capture` source_typeを追加し、解析用の `browser_trace` とユーザー向けの継続取得を区別する。
+- 取り込みは `CapturedConversation` / `CapturedMessage` に正規化し、既存の共通保存経路で `conversations` / `messages` / FTSへ反映する。
+- `capture_status` は、本文を最後まで取得できた会話を `complete`、一部だけ取得できた会話を `partial`、タイトル/URLのみを `title_only`、取得失敗を `failed` とする。
+
+最小実装スライス:
+
+1. ChatGPTだけを対象に、現在開いている会話をDOMまたはセッション内レスポンスから1件取り込む。
+2. `GET /backend-api/conversations` 相当で観測された履歴一覧を、ブラウザセッション内限定で最近N件だけ取得し、タイトル/URL/更新時刻を差分保存する。
+3. 会話詳細取得を最近N件に限定して本文保存し、件数上限、停止、失敗会話の再試行を入れる。
+4. ネイティブメッセージング、ローカル一時ファイル、またはTauri側の限定ローカル受け口のうち、最も安全でUXのよい連携方式を選ぶ。
+5. ChatGPTで安定した後、Claude / Geminiは同じWeb Session Capture抽象に載せる。観測結果が不足するサービスはDOM captureから始める。
+
 ## 7.9 本文取得の限界
 
 本文取得には、adapterごとに以下の制約がある。
@@ -623,9 +661,9 @@ adapter共通の主な処理:
 - 添付ファイル、画像、表、コードブロックの扱いは追加対応が必要。
 - サービス側の仕様変更に継続対応が必要。
 - 公式エクスポートは、アカウント種別や管理者ポリシーによって利用できない場合がある。
-- Enterprise/Business系アカウントでは、通常の個人向けエクスポートではなく、管理者承認や監査APIが必要になる場合がある。
+- Enterprise/Business系アカウントでは、通常の個人向けエクスポートが使えない場合がある。管理者承認や監査APIは検索UXの主導線にせず、Web Session Captureで利用者本人が閲覧できる範囲を優先する。
 - デスクトップアプリやモバイルアプリ内だけで発生した履歴は、Web UIへ同期されない限りブラウザ履歴や拡張機能では取得できない。
-- browser-traceで見つけた非公開APIは、アプリ本体が資格情報を保存して直接叩く方式にはしない。実装する場合は、公式に許可されたAPIか、ユーザーが開いているブラウザセッション内で明示実行する取得経路に限定する。
+- browser-traceで見つけた非公開APIは、アプリ本体が資格情報を保存して直接叩く方式にはしない。実装する場合は、ユーザーが開いているブラウザセッション内で明示実行する取得経路に限定する。
 
 したがって、本文取得のプロダクト仕様は次のようにする。
 
@@ -634,7 +672,7 @@ adapter共通の主な処理:
 検索結果には、title only / partial / complete / failed の取得状態を表示する。
 ```
 
-公式エクスポート取り込みは、ユーザーまたは管理者が明示的に取得・提供したエクスポートファイル内の会話本文を対象とする。
+公式エクスポート取り込みは、利用できるアカウントでの補助導線として扱う。管理者エクスポートや監査APIは、検索の即時性が必要な個人利用の主導線にはしない。
 
 ## 7.10 プライバシー設計
 
@@ -651,8 +689,9 @@ adapter共通の主な処理:
 - `history` 権限は原則使わない。
 - 本文検索を使う場合は明示的にオンにする。
 - browser-trace解析はユーザー操作で開始し、対象サービス、対象アカウント、解析対象runを明示する。
+- Web Session Captureはユーザー操作で開始・停止し、対象サービス、対象アカウント、対象範囲、最大件数を明示する。
 - 資格情報、Cookie、アクセストークン、パスワードを保存しない。
-- Enterprise/Business系アカウントでは、利用者本人または管理者が許可した取得経路だけを使う。
+- Enterprise/Business系アカウントでは、利用者本人がWeb UIで閲覧できる範囲を主対象にする。管理者提供データは補助的なファイル取り込みとして扱い、検索UXの主導線にしない。
 
 設定項目例:
 
@@ -664,6 +703,11 @@ adapter共通の主な処理:
 [ ] 本文を保存する
 [ ] コードブロックを保存する
 [ ] 添付ファイル名を保存する
+
+[ ] Web Session Captureを有効にする
+[ ] 取り込み最大件数を設定する
+[ ] 期間指定で取り込む
+[ ] 差分更新だけ行う
 
 [ ] ローカルDBを暗号化する
 [ ] 終了時に一時データを削除する
@@ -1056,7 +1100,7 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 - Claude: 履歴一覧らしきAPI、会話タイトル系API、completion streamは観測されたが、authがCDPログ上では観測されていない。代表候補は `investigate_before_use` のままにし、公式/安定API扱いにはしない。
 - Gemini: 生成streamは観測されたが、履歴一覧と会話本文取得は未観測。今回のログだけでは本文取得adapter候補を判断できない。
 - 生成stream endpointは全サービスで `do_not_call_directly` を維持し、履歴取得adapterの直接呼び出し候補から除外する。
-- 今回の実観測では、アプリ本体から直接呼べる公式/安定APIとして扱える候補は確認できなかった。当面は公式エクスポート、ブラウザ拡張/DOM capture、管理者提供データ取り込みを優先する。
+- 今回の実観測では、アプリ本体から直接呼べる公式/安定APIとして扱える候補は確認できなかった。当面はChatGPTのWeb Session Capture、ブラウザ拡張/DOM capture、利用可能な場合の公式エクスポート取り込みを優先する。管理者提供データ取り込みは検索UXの主導線にしない。
 
 追加観測結果:
 
@@ -1085,16 +1129,30 @@ Enterprise/Business / アプリ同期調査結果（2026-05-17）:
   - Google WorkspaceのGemini web / mobile appは会話履歴が既定で18か月保存され、管理者が3/18/36か月または履歴オフに変更できる。Keep Activityがオンの場合、Gemini web / mobile apps由来のactivityが含まれる。
   - 個人アカウントではGemini Apps Activityに保存され、Gemini Liveのtranscriptや関連音声/画面共有データもKeep Activityがオンならactivityに保存される。通常のWeb UI内部APIではなく、Google Takeout / Workspace Data Export / Vault exportのファイル取り込みを優先する。
 - 取り込み方針:
-  - `admin_export` adapterは、ChatGPT Compliance Platform/APIから取得した管理者提供ファイル、Claude organization data export / Compliance API export、Google Workspace Vault / Data Export toolの出力を対象にする。
-  - 監査ログは利用状況・識別子・時系列の補助データとして扱い、本文検索には本文を含むdata export / compliance export / Vault conversation contentを必要条件にする。
-  - デスクトップ/モバイルアプリ由来の履歴は、各サービスのクラウドアカウント履歴または公式/管理者エクスポートに現れる範囲だけを対象にする。ローカルアプリ内部DBやモバイル端末内部データを直接読むadapterは作らない。
-  - 次の実装候補は、未知スキーマの管理者提供ZIP/JSON/XML/CSVを安全にpreviewできる `admin_export` file adapter。最初はGemini Vault XML、Claude organization export、ChatGPT Compliance exportのサンプル入手後に、サービス別parserをcharacterization test付きで追加する。
+  - `admin_export` adapterは設計上の拡張余地として残すが、個人が思いついた瞬間に検索するUXの主導線にはしない。
+  - 監査ログは利用状況・識別子・時系列の補助データであり、本文検索の即時性を満たさない。
+  - デスクトップ/モバイルアプリ由来の履歴は、各サービスのWeb UIへ同期されて利用者本人が閲覧できる範囲をWeb Session Captureで対象にする。ローカルアプリ内部DBやモバイル端末内部データを直接読むadapterは作らない。
+  - 次の実装候補は、ChatGPT Enterprise向けの `web_session_capture` adapter。管理者提供ZIP/JSON/XML/CSVのpreview adapterは、実サンプルと明確な利用者ニーズが出るまで後回しにする。
 
 参照した公式情報:
 
 - OpenAI Help: [ChatGPT data export](https://help.openai.com/en/articles/7260999-how-do-i-export-my-chatgpt-history-and-data), [managed ChatGPT account access](https://help.openai.com/en/articles/20001067), [Compliance Platform](https://help.openai.com/en/articles/9261474-compliance-api-for-chatgpt-enterprise-edu-and-chatgpt-for-teachers), [macOS app retention](https://help.openai.com/en/articles/9268871-how-is-data-retained-in-the-macos-app), [Android app export](https://help.openai.com/en/articles/8167885-how-to-export-your-data-from-the-chatgpt-android-app), [Temporary Chat](https://help.openai.com/en/articles/9295248).
 - Claude Help Center: [individual export](https://support.claude.com/en/articles/9450526-how-can-i-export-my-claude-data), [organization data export](https://support.claude.com/en/articles/13346720-export-your-organization-s-data), [audit logs](https://support.claude.com/en/articles/9970975-access-audit-logs), [Compliance API](https://support.claude.com/en/articles/13015708-access-the-compliance-api), [voice mode](https://support.claude.com/en/articles/11101966-using-voice-mode).
 - Google Help: [Vault Gemini app search/export](https://support.google.com/vault/answer/15695746), [Vault export contents](https://support.google.com/vault/answer/6099459), [Workspace Data Export tool](https://support.google.com/a/answer/14339894), [Gemini activity settings](https://support.google.com/a/answer/14571493), [personal Gemini Apps Activity](https://support.google.com/gemini/answer/13278892).
+
+## 8.3.3 Phase 2.7: ChatGPT Enterprise Web Session Capture
+
+優先度最上位。ChatGPT Enterpriseをアプリ中心で使う場合、公式エクスポートや管理者エクスポートは検索したい瞬間に間に合わないため、ログイン済みWeb UIのブラウザセッション内で明示的に取り込む導線を先に作る。
+
+- [ ] `web_session_capture` をsource_typeに追加し、`browser_trace` 解析データとユーザー向け継続取得を区別する。
+- [ ] 既存の `browser_trace` JSON取り込み形式を、Web Session Captureの中間フォーマットとして再利用できるか確認する。
+- [ ] ChatGPTの現在開いている会話を1件だけ取り込むcharacterization testと最小adapterを作る。
+- [ ] ChatGPTの履歴一覧fixtureを使い、最近N件のタイトル/URL/更新時刻を差分保存するテストを作る。
+- [ ] ChatGPTの会話詳細fixtureを使い、本文を `CapturedConversation` / `CapturedMessage` に正規化するテストを作る。
+- [ ] ブラウザ連携方式を、Native Messaging、ローカル一時ファイル、Tauri側の限定ローカル受け口から選ぶ。選定時は資格情報を渡さないこと、CSRF/ローカルポート悪用を防ぐこと、ユーザー操作なしに起動しないことを条件にする。
+- [ ] デスクトップUIに `ChatGPTを更新`、対象範囲、最大件数、停止、最終取得時刻、失敗件数を表示する。
+- [ ] 取り込み状態を `capture_sources` に保存し、次回以降は差分更新を基本にする。
+- [ ] generation stream、送信、削除、共有、設定変更など副作用のあるendpointを明示的に除外するテストを追加する。
 
 ## 8.4 Phase 3: 品質改善
 
@@ -1225,7 +1283,7 @@ MVP完了条件:
 
 - 非公開APIをアプリ本体から資格情報付きで直接呼ぶ実装は避ける。browser-traceで見つけたAPIは、公式/非公式、認証方式、許可可能性を判定してから扱う。
 - ユーザーの明示開始・停止・対象指定のない自動大量取得を避ける。
-- ユーザーが開いたページ、ユーザーが提供したファイル、または管理者が許可した公式経路だけを対象にする。
+- ユーザーが開いたページ、ユーザーがログイン済みWeb UIで閲覧できる履歴、またはユーザーが提供したファイルだけを主対象にする。
 - browser-traceを使う調査はheadless/background大量取得にせず、ユーザーが明示した対象サービスとrunだけを解析する。
 - 資格情報、Cookie、アクセストークン、パスワードを保存しない。
 - 権限とデータ利用を明確に説明する。
@@ -1256,7 +1314,7 @@ Milestone 7:
   検索品質、キーボード操作、メニューバー/タスクトレイ常駐
 
 Milestone 8:
-  Capture Adapter基盤、browser-trace Network解析PoC、Enterprise/Business取得経路調査
+  Capture Adapter基盤、browser-trace Network解析PoC、ChatGPT Enterprise Web Session Capture
 
 Milestone 9:
   配布・署名・プライバシー説明整備
@@ -1301,12 +1359,12 @@ Output:
 - MVPのブラウザ履歴スキャンはタイトル検索を基本にする。
 - ブラウザ履歴DBをローカルで読む。
 - 公式エクスポート取り込みは高優先の補助導線として実装するが、唯一の本文取得方式にはしない。
-- 本文取得はcapture adapterとして分離し、ブラウザ拡張機能、browser-trace Network解析で判明した取得経路、管理者提供データ取り込みを追加できる構成にする。
+- 本文取得はcapture adapterとして分離し、ブラウザ拡張機能、browser-trace Network解析で判明したWeb Session Capture経路、公式エクスポート取り込みを追加できる構成にする。
 - DBはSQLiteにする。
 - 検索はSQLite FTS5から始める。
-- 継続的な本文取得は拡張機能を追加して実装する。
-- 過去会話の補完は公式エクスポート、browser-trace Network解析で安全性を確認した取得経路、公式管理者API/監査エクスポート取り込みを使い分ける。
-- 本文はユーザーまたは管理者が明示的に許可した範囲だけ保存する。
+- 継続的な本文取得は拡張機能またはWeb Session Captureを追加して実装する。
+- ChatGPT Enterpriseの過去会話補完は、ログイン済みWeb UIのブラウザセッション内でユーザーが明示実行する取得経路を主導線にする。公式エクスポートは利用可能な場合だけ補助導線にする。
+- 本文はユーザーが明示的に許可した範囲だけ保存する。
 - ユーザー同意なしのバックグラウンド大量取得は避ける。
 - 拡張機能は対象AIサービスのドメインだけに限定する。
 - 本文保存はオプトインにする。
