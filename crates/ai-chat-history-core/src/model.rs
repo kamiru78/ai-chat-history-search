@@ -3,6 +3,39 @@ use serde::Serialize;
 
 use crate::service::Service;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum CaptureStatus {
+    #[serde(rename = "title_only")]
+    TitleOnly,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl CaptureStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CaptureStatus::TitleOnly => "title_only",
+            CaptureStatus::Partial => "partial",
+            CaptureStatus::Complete => "complete",
+            CaptureStatus::Failed => "failed",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "title_only" => Some(CaptureStatus::TitleOnly),
+            "partial" => Some(CaptureStatus::Partial),
+            "complete" => Some(CaptureStatus::Complete),
+            "failed" => Some(CaptureStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConversationRecord {
     pub id: String,
@@ -26,6 +59,7 @@ pub struct SearchResult {
     pub profile: String,
     pub last_seen_at: DateTime<Utc>,
     pub has_body: bool,
+    pub capture_status: CaptureStatus,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

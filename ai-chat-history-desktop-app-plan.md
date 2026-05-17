@@ -399,6 +399,7 @@ CREATE TABLE conversations (
   last_seen_at TEXT,
   body_captured_at TEXT,
   has_body INTEGER NOT NULL DEFAULT 0,
+  capture_status TEXT NOT NULL DEFAULT 'title_only',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -463,7 +464,7 @@ source_type例:
 - `admin_export`
 - `app_local_data`
 
-`messages` には将来的に `source_id` と `capture_status` を持たせ、本文が完全取得か、画面表示分だけのpartialか、取得失敗後の断片かを区別する。
+`conversations.capture_status` は `title_only` / `partial` / `complete` / `failed` を保持する。`messages` には将来的に `source_id` を持たせ、どの取得元から保存された本文かを追跡できるようにする。
 
 ### FTS
 
@@ -925,9 +926,9 @@ Phase 0の未完了項目は、初期MVPの起動確認を止める blocker で�
 公式エクスポート非対応アカウント、Enterprise/Business系アカウント、ブラウザ履歴に残らない各サービスアプリ由来の履歴を扱うため、本文取得経路をadapter化する。
 
 - [ ] `CaptureAdapter` の共通入力/出力モデルを定義する。
-- [ ] `browser_history` / `official_export` / `browser_extension` / `browser_trace` / `admin_export` / `app_local_data` のsource_typeをDBとUIに反映する。
-- [ ] `capture_sources` 相当の取得元管理を追加する。
-- [ ] 取得状態を `title_only` / `partial` / `complete` / `failed` で表示できるようにする。
+- [x] `browser_history` / `official_export` / `browser_extension` / `browser_trace` / `admin_export` / `app_local_data` のsource_typeをDBとUIに反映する。
+- [x] `capture_sources` 相当の取得元管理を追加する。
+- [x] 取得状態を `title_only` / `partial` / `complete` / `failed` で表示できるようにする。
 - [ ] browser trace captureのPoCを作り、ユーザーが開いたChatGPT / Claude / GeminiのWeb UIから本文を抽出できる範囲を検証する。
 - [ ] browser trace captureには、対象サービス、対象アカウント、最大取得件数、停止ボタン、取得ログを必須にする。
 - [ ] Enterprise/Business系アカウント向けに、公式管理者API/監査エクスポート/管理者提供ファイルの取り込み可能性を調査する。

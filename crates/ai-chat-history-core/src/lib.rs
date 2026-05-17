@@ -8,7 +8,7 @@ pub mod time;
 pub use browser::{scan_browser_history, BrowserProfile, ScanOptions, ScanSummary};
 pub use db::{default_database_path, ConnectionOptions, ConversationStore};
 pub use model::{
-    ConversationRecord, IndexBucket, IndexStatus, OfficialImportBodyDeleteResult,
+    CaptureStatus, ConversationRecord, IndexBucket, IndexStatus, OfficialImportBodyDeleteResult,
     OfficialImportConversation, OfficialImportMessage, OfficialImportSummary,
     RetentionCleanupResult, SearchFilters, SearchResult,
 };

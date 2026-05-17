@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import "./styles.css";
 
 type Service = "chatgpt" | "claude" | "gemini";
+type CaptureStatus = "title_only" | "partial" | "complete" | "failed";
 
 type SearchResult = {
   id: string;
@@ -15,6 +16,7 @@ type SearchResult = {
   profile: string;
   last_seen_at: string;
   has_body: boolean;
+  capture_status: CaptureStatus;
 };
 
 type ScanResponse = {
@@ -106,6 +108,12 @@ const sourceLabel: Record<string, string> = {
   browser_trace: "Browser Trace",
   admin_export: "管理者エクスポート",
   app_local_data: "アプリローカル",
+};
+const captureStatusLabel: Record<CaptureStatus, string> = {
+  title_only: "タイトルのみ",
+  partial: "部分取得",
+  complete: "本文取得済み",
+  failed: "取得失敗",
 };
 const retentionDaysStorageKey = "ai-chat-history.retentionDays";
 
@@ -659,7 +667,8 @@ function App() {
             <p>{renderHighlightedText(result.url, query)}</p>
             <footer>
               {formatDate(result.last_seen_at)} / {result.browser} {result.profile} /{" "}
-              {result.has_body ? "本文あり" : "タイトルのみ"}
+              {captureStatusLabel[result.capture_status] ??
+                (result.has_body ? "本文あり" : "タイトルのみ")}
             </footer>
           </article>
         ))}

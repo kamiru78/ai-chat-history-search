@@ -7,7 +7,7 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::model::{
-    ConversationRecord, IndexBucket, IndexStatus, OfficialImportBodyDeleteResult,
+    CaptureStatus, ConversationRecord, IndexBucket, IndexStatus, OfficialImportBodyDeleteResult,
     OfficialImportConversation, OfficialImportSummary, RetentionCleanupResult, SearchFilters,
     SearchResult,
 };
@@ -106,7 +106,8 @@ impl ConversationStore {
             UPDATE conversations
                SET has_body = 0,
                    body_captured_at = NULL,
-                   updated_at = ?1
+                   capture_status = ?1,
+                   updated_at = ?2
              WHERE NOT EXISTS (
                SELECT 1
                  FROM messages m
@@ -114,7 +115,7 @@ impl ConversationStore {
              )
                AND (has_body <> 0 OR body_captured_at IS NOT NULL)
             "#,
-            params![Utc::now()],
+            params![CaptureStatus::TitleOnly.as_str(), Utc::now()],
         )?;
 
         Ok(OfficialImportBodyDeleteResult {
@@ -268,6 +269,7 @@ impl ConversationStore {
               last_seen_at TEXT NOT NULL,
               body_captured_at TEXT,
               has_body INTEGER NOT NULL DEFAULT 0,
+              capture_status TEXT NOT NULL DEFAULT 'title_only',
               created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL
             );
@@ -401,18 +403,36 @@ impl ConversationStore {
             "#,
         )?;
 
+        let added_capture_status = ensure_column(
+            &self.connection,
+            "conversations",
+            "capture_status",
+            "TEXT NOT NULL DEFAULT 'title_only'",
+        )?;
         let fts_has_rows: Option<i64> = self
             .connection
             .query_row("SELECT rowid FROM conversations_fts LIMIT 1", [], |row| {
                 row.get(0)
             })
             .optional()?;
-        if fts_has_rows.is_none() {
+        if added_capture_status || fts_has_rows.is_none() {
             self.connection.execute(
                 "INSERT INTO conversations_fts(conversations_fts) VALUES('rebuild')",
                 [],
             )?;
         }
+        self.connection.execute(
+            r#"
+            UPDATE conversations
+               SET capture_status = ?1
+             WHERE has_body <> 0
+               AND capture_status = ?2
+            "#,
+            params![
+                CaptureStatus::Complete.as_str(),
+                CaptureStatus::TitleOnly.as_str()
+            ],
+        )?;
         let messages_fts_has_rows: Option<i64> = self
             .connection
             .query_row("SELECT rowid FROM messages_fts LIMIT 1", [], |row| {
@@ -442,7 +462,7 @@ impl ConversationStore {
         let filter_sql = filter_where_sql("c", filters);
         let sql = format!(
             r#"
-            SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body
+            SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body, c.capture_status
               FROM conversations_fts f
               JOIN conversations c ON c.rowid = f.rowid
              WHERE conversations_fts MATCH ?
@@ -473,7 +493,7 @@ impl ConversationStore {
         let filter_sql = filter_where_sql("c", filters);
         let sql = format!(
             r#"
-            SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body
+            SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body, c.capture_status
               FROM messages_fts f
               JOIN messages m ON m.rowid = f.rowid
               JOIN conversations c ON c.id = m.conversation_id
@@ -533,7 +553,7 @@ impl ConversationStore {
         let filter_sql = filter_where_sql("c", filters);
         let sql = format!(
             r#"
-            SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body
+            SELECT c.id, c.service, c.title, c.url, c.browser, c.profile, c.last_seen_at, c.has_body, c.capture_status
               FROM conversations c
              WHERE {}
                {filter_sql}
@@ -629,6 +649,27 @@ fn max_datetime(
     connection
         .query_row(&sql, [], |row| row.get::<_, Option<DateTime<Utc>>>(0))
         .map_err(Into::into)
+}
+
+fn ensure_column(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    column_definition: &str,
+) -> Result<bool> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+
+    for row in rows {
+        if row? == column {
+            return Ok(false);
+        }
+    }
+
+    let sql = format!("ALTER TABLE {table} ADD COLUMN {column} {column_definition}");
+    connection.execute(&sql, [])?;
+    Ok(true)
 }
 
 fn filter_where_sql(alias: &str, filters: &SearchFilters) -> String {
@@ -770,12 +811,12 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
         r#"
         INSERT INTO conversations (
           id, service, conversation_id, title, url, canonical_url,
-          browser, profile, first_seen_at, last_seen_at, has_body,
+          browser, profile, first_seen_at, last_seen_at, has_body, capture_status,
           created_at, updated_at
         ) VALUES (
           ?1, ?2, ?3, ?4, ?5, ?6,
-          ?7, ?8, ?9, ?9, 0,
-          ?10, ?10
+          ?7, ?8, ?9, ?9, 0, ?10,
+          ?11, ?11
         )
         ON CONFLICT(id) DO UPDATE SET
           title = CASE
@@ -822,6 +863,7 @@ fn upsert_conversation_on(connection: &Connection, record: &ConversationRecord) 
             &record.browser,
             &record.profile,
             record.visited_at,
+            CaptureStatus::TitleOnly.as_str(),
             now,
         ],
     )?;
@@ -886,12 +928,12 @@ fn upsert_official_conversation_on(
         r#"
         INSERT INTO conversations (
           id, service, conversation_id, title, url, canonical_url,
-          browser, profile, first_seen_at, last_seen_at, body_captured_at, has_body,
+          browser, profile, first_seen_at, last_seen_at, body_captured_at, has_body, capture_status,
           created_at, updated_at
         ) VALUES (
           ?1, ?2, ?3, ?4, ?5, ?6,
-          ?7, ?8, ?9, ?9, ?10, ?11,
-          ?12, ?12
+          ?7, ?8, ?9, ?9, ?10, ?11, ?12,
+          ?13, ?13
         )
         ON CONFLICT(id) DO UPDATE SET
           title = CASE
@@ -931,6 +973,11 @@ fn upsert_official_conversation_on(
             THEN 1
             ELSE conversations.has_body
           END,
+          capture_status = CASE
+            WHEN excluded.has_body <> 0
+            THEN excluded.capture_status
+            ELSE conversations.capture_status
+          END,
           updated_at = excluded.updated_at
         "#,
         params![
@@ -945,6 +992,11 @@ fn upsert_official_conversation_on(
             conversation.exported_at,
             if has_body { Some(now) } else { None },
             if has_body { 1 } else { 0 },
+            if has_body {
+                CaptureStatus::Complete.as_str()
+            } else {
+                CaptureStatus::TitleOnly.as_str()
+            },
             now,
         ],
     )?;
@@ -1125,6 +1177,7 @@ fn search_result_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchRes
     let service: String = row.get(1)?;
     let last_seen_at: DateTime<Utc> = row.get(6)?;
     let has_body: i64 = row.get(7)?;
+    let capture_status: String = row.get(8)?;
 
     Ok(SearchResult {
         id: row.get(0)?,
@@ -1135,6 +1188,8 @@ fn search_result_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchRes
         profile: row.get(5)?,
         last_seen_at,
         has_body: has_body != 0,
+        capture_status: CaptureStatus::from_str(&capture_status)
+            .unwrap_or(CaptureStatus::TitleOnly),
     })
 }
 
@@ -1329,10 +1384,12 @@ mod tests {
         ))?;
 
         let status = store.index_status()?;
+        let results = store.search("取得元", 10)?;
 
         assert_eq!(status.capture_sources.len(), 1);
         assert_eq!(status.capture_sources[0].label, SOURCE_BROWSER_HISTORY);
         assert_eq!(status.capture_sources[0].count, 1);
+        assert_eq!(results[0].capture_status, CaptureStatus::TitleOnly);
         Ok(())
     }
 
@@ -1380,7 +1437,7 @@ mod tests {
               created_at, updated_at
             ) VALUES (
               ?1, ?2, ?3, ?4, ?5, ?6,
-              ?7, ?8, ?9, ?9, 0,
+              ?7, ?8, ?9, ?9, 1,
               ?9, ?9
             )
             "#,
@@ -1417,10 +1474,12 @@ mod tests {
 
         let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
         let status = store.index_status()?;
+        let results = store.search("既存DB", 10)?;
 
         assert_eq!(status.capture_sources.len(), 1);
         assert_eq!(status.capture_sources[0].label, SOURCE_BROWSER_HISTORY);
         assert_eq!(status.capture_sources[0].count, 1);
+        assert_eq!(results[0].capture_status, CaptureStatus::Complete);
         Ok(())
     }
 
@@ -1562,6 +1621,7 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, "chatgpt:exported");
         assert!(results[0].has_body);
+        assert_eq!(results[0].capture_status, CaptureStatus::Complete);
         assert_eq!(status.body_count, 1);
         assert_eq!(status.visit_count, 1);
         assert_eq!(status.browsers[0].label, "Official export");
@@ -1623,6 +1683,7 @@ mod tests {
         assert!(body_results.is_empty());
         assert_eq!(title_results.len(), 1);
         assert!(!title_results[0].has_body);
+        assert_eq!(title_results[0].capture_status, CaptureStatus::TitleOnly);
         assert_eq!(status.conversation_count, 1);
         assert_eq!(status.body_count, 0);
         Ok(())
