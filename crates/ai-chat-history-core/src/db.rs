@@ -1728,6 +1728,33 @@ mod tests {
     }
 
     #[test]
+    fn captured_import_saves_web_session_capture_source() -> Result<()> {
+        let db = TempDb::new("captured-import-web-session-capture");
+        let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        let summary = store.import_captured_conversations(&[captured_conversation(
+            "chatgpt:web-session",
+            Service::ChatGpt,
+            "Enterprise Web Session",
+            "https://chatgpt.com/c/web-session",
+            CaptureSourceType::WebSessionCapture,
+            CaptureStatus::Complete,
+            "Enterprise会話をWeb Session Captureで保存した本文",
+        )])?;
+
+        let results = store.search("Session Capture", 10)?;
+        let status = store.index_status()?;
+
+        assert_eq!(summary.conversations_created, 1);
+        assert_eq!(summary.messages_imported, 1);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].capture_status, CaptureStatus::Complete);
+        assert!(status.capture_sources.iter().any(|bucket| bucket.label
+            == CaptureSourceType::WebSessionCapture.as_str()
+            && bucket.count == 1));
+        Ok(())
+    }
+
+    #[test]
     fn official_import_reports_updated_conversations_and_replaced_messages() -> Result<()> {
         let db = TempDb::new("official-import-diff-summary");
         let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;

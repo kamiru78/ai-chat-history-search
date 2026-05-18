@@ -46,6 +46,8 @@ pub enum CaptureSourceType {
     BrowserExtension,
     #[serde(rename = "browser_trace")]
     BrowserTrace,
+    #[serde(rename = "web_session_capture")]
+    WebSessionCapture,
     #[serde(rename = "admin_export")]
     AdminExport,
     #[serde(rename = "app_local_data")]
@@ -59,6 +61,7 @@ impl CaptureSourceType {
             CaptureSourceType::OfficialExport => "official_export",
             CaptureSourceType::BrowserExtension => "browser_extension",
             CaptureSourceType::BrowserTrace => "browser_trace",
+            CaptureSourceType::WebSessionCapture => "web_session_capture",
             CaptureSourceType::AdminExport => "admin_export",
             CaptureSourceType::AppLocalData => "app_local_data",
         }
@@ -70,6 +73,7 @@ impl CaptureSourceType {
             "official_export" => Some(CaptureSourceType::OfficialExport),
             "browser_extension" => Some(CaptureSourceType::BrowserExtension),
             "browser_trace" => Some(CaptureSourceType::BrowserTrace),
+            "web_session_capture" => Some(CaptureSourceType::WebSessionCapture),
             "admin_export" => Some(CaptureSourceType::AdminExport),
             "app_local_data" => Some(CaptureSourceType::AppLocalData),
             _ => None,

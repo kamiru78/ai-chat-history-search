@@ -1,9 +1,10 @@
 use ai_chat_history_core::{
     analyze_browser_trace_network_path, default_database_path, import_browser_trace_file,
-    import_official_export_file, preview_browser_trace_file, preview_official_export_file,
-    scan_browser_history, BrowserTraceNetworkReport, CaptureImportSummary, ConnectionOptions,
-    ConversationStore, IndexStatus, OfficialImportBodyDeleteResult, OfficialImportSummary,
-    RetentionCleanupResult, ScanOptions, SearchFilters, SearchResult, Service,
+    import_official_export_file, import_web_session_capture_file, preview_browser_trace_file,
+    preview_official_export_file, preview_web_session_capture_file, scan_browser_history,
+    BrowserTraceNetworkReport, CaptureImportSummary, ConnectionOptions, ConversationStore,
+    IndexStatus, OfficialImportBodyDeleteResult, OfficialImportSummary, RetentionCleanupResult,
+    ScanOptions, SearchFilters, SearchResult, Service,
 };
 use serde::Serialize;
 use std::{
@@ -82,6 +83,19 @@ struct BrowserTraceImportResponse {
 
 #[derive(Debug, Serialize)]
 struct BrowserTracePreviewResponse {
+    #[serde(flatten)]
+    summary: CaptureImportSummary,
+}
+
+#[derive(Debug, Serialize)]
+struct WebSessionCaptureImportResponse {
+    database_path: String,
+    #[serde(flatten)]
+    summary: CaptureImportSummary,
+}
+
+#[derive(Debug, Serialize)]
+struct WebSessionCapturePreviewResponse {
     #[serde(flatten)]
     summary: CaptureImportSummary,
 }
@@ -294,6 +308,45 @@ fn preview_browser_trace(path: String) -> Result<BrowserTracePreviewResponse, St
 }
 
 #[tauri::command]
+fn import_web_session_capture(path: String) -> Result<WebSessionCaptureImportResponse, String> {
+    let import_path = expand_user_path(path.trim())?;
+    if !import_path.is_file() {
+        return Err(format!(
+            "web session capture file does not exist: {}",
+            import_path.display()
+        ));
+    }
+
+    let database_path = default_database_path();
+    let mut store = ConversationStore::open(&ConnectionOptions {
+        path: database_path.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    let summary = import_web_session_capture_file(&mut store, &import_path)
+        .map_err(|error| error.to_string())?;
+
+    Ok(WebSessionCaptureImportResponse {
+        database_path: database_path.display().to_string(),
+        summary,
+    })
+}
+
+#[tauri::command]
+fn preview_web_session_capture(path: String) -> Result<WebSessionCapturePreviewResponse, String> {
+    let import_path = expand_user_path(path.trim())?;
+    if !import_path.is_file() {
+        return Err(format!(
+            "web session capture file does not exist: {}",
+            import_path.display()
+        ));
+    }
+
+    let summary =
+        preview_web_session_capture_file(&import_path).map_err(|error| error.to_string())?;
+    Ok(WebSessionCapturePreviewResponse { summary })
+}
+
+#[tauri::command]
 fn delete_official_import_bodies() -> Result<DeleteOfficialImportBodiesResponse, String> {
     let database_path = default_database_path();
     let store = ConversationStore::open(&ConnectionOptions {
@@ -487,6 +540,8 @@ fn main() {
             preview_official_export,
             import_browser_trace,
             preview_browser_trace,
+            import_web_session_capture,
+            preview_web_session_capture,
             analyze_browser_trace_network,
             delete_official_import_bodies,
             open_conversation_url

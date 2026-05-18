@@ -464,7 +464,7 @@ source_type例:
 - `official_export`
 - `browser_extension`
 - `browser_trace`
-- `web_session_capture`（Web Session Capture実装時に追加）
+- `web_session_capture`
 - `admin_export`
 - `app_local_data`
 
@@ -1144,15 +1144,24 @@ Enterprise/Business / アプリ同期調査結果（2026-05-17）:
 
 優先度最上位。ChatGPT Enterpriseをアプリ中心で使う場合、公式エクスポートや管理者エクスポートは検索したい瞬間に間に合わないため、ログイン済みWeb UIのブラウザセッション内で明示的に取り込む導線を先に作る。
 
-- [ ] `web_session_capture` をsource_typeに追加し、`browser_trace` 解析データとユーザー向け継続取得を区別する。
-- [ ] 既存の `browser_trace` JSON取り込み形式を、Web Session Captureの中間フォーマットとして再利用できるか確認する。
-- [ ] ChatGPTの現在開いている会話を1件だけ取り込むcharacterization testと最小adapterを作る。
-- [ ] ChatGPTの履歴一覧fixtureを使い、最近N件のタイトル/URL/更新時刻を差分保存するテストを作る。
-- [ ] ChatGPTの会話詳細fixtureを使い、本文を `CapturedConversation` / `CapturedMessage` に正規化するテストを作る。
-- [ ] ブラウザ連携方式を、Native Messaging、ローカル一時ファイル、Tauri側の限定ローカル受け口から選ぶ。選定時は資格情報を渡さないこと、CSRF/ローカルポート悪用を防ぐこと、ユーザー操作なしに起動しないことを条件にする。
+- [x] `web_session_capture` をsource_typeに追加し、`browser_trace` 解析データとユーザー向け継続取得を区別する。
+- [x] 既存の `browser_trace` JSON取り込み形式を、Web Session Captureの中間フォーマットとして再利用できるか確認する。
+- [x] ChatGPTの現在開いている会話を1件だけ取り込むcharacterization testと最小adapterを作る。
+- [x] ChatGPTの履歴一覧fixtureを使い、最近N件のタイトル/URL/更新時刻を差分保存するテストを作る。
+- [x] ChatGPTの会話詳細fixtureを使い、本文を `CapturedConversation` / `CapturedMessage` に正規化するテストを作る。
+- [x] ブラウザ連携方式を、Native Messaging、ローカル一時ファイル、Tauri側の限定ローカル受け口から選ぶ。選定時は資格情報を渡さないこと、CSRF/ローカルポート悪用を防ぐこと、ユーザー操作なしに起動しないことを条件にする。
 - [ ] デスクトップUIに `ChatGPTを更新`、対象範囲、最大件数、停止、最終取得時刻、失敗件数を表示する。
 - [ ] 取り込み状態を `capture_sources` に保存し、次回以降は差分更新を基本にする。
 - [ ] generation stream、送信、削除、共有、設定変更など副作用のあるendpointを明示的に除外するテストを追加する。
+
+実装メモ:
+
+- `web_session_capture` source_typeはcore enum、Tauri command、desktop UI表示に追加済み。
+- Web Session Capture JSONは、`browser_trace` JSONと同じ `{ conversations: [...] }` / 配列 / 単一conversation形状を使い、取り込み入口で `web_session_capture` として保存する。
+- `source_type` がJSON内にある場合、取り込み入口と一致しない値は拒否する。解析用 `browser_trace` とプロダクト用 `web_session_capture` の混入を避けるため。
+- ChatGPT会話詳細レスポンスの `mapping` から1会話分の本文を `CapturedConversation` / `CapturedMessage` に正規化する最小adapterとcharacterization testを追加済み。通信・ブラウザ連携はまだ未実装。
+- ChatGPT履歴一覧レスポンスの `items` から最近N件のtitle/URL/update_timeを `title_only` 会話として正規化し、共通保存経路で差分更新できることをテストで固定済み。
+- ブラウザ連携方式は、開発中の最小PoCではローカル一時JSONファイルを使い、プロダクトの `ChatGPTを更新` ではNative Messagingを採用する。Tauri側のlocalhost受け口はCSRF/ローカルポート悪用対策が重くなるため初期採用しない。
 
 ## 8.4 Phase 3: 品質改善
 

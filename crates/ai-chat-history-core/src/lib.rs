@@ -6,9 +6,13 @@ pub mod model;
 pub mod official_export;
 pub mod service;
 pub mod time;
+pub mod web_session_capture;
 
 pub use browser::{scan_browser_history, BrowserProfile, ScanOptions, ScanSummary};
-pub use browser_trace::{import_browser_trace_file, preview_browser_trace_file};
+pub use browser_trace::{
+    import_browser_trace_file, import_web_session_capture_file, preview_browser_trace_file,
+    preview_web_session_capture_file,
+};
 pub use browser_trace_network::{
     analyze_browser_trace_network_path, BrowserTraceNetworkCandidate,
     BrowserTraceNetworkEndpointObservation, BrowserTraceNetworkReport,
@@ -23,3 +27,4 @@ pub use model::{
 };
 pub use official_export::{import_official_export_file, preview_official_export_file};
 pub use service::{classify_url, normalize_url, Service};
+pub use web_session_capture::parse_chatgpt_conversation_detail_json;

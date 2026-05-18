@@ -65,7 +65,7 @@ type OfficialImportPreviewResponse = {
   messages_replaced: number;
 };
 
-type BrowserTraceImportResponse = {
+type CaptureImportResponse = {
   database_path: string;
   conversations_imported: number;
   messages_imported: number;
@@ -74,13 +74,18 @@ type BrowserTraceImportResponse = {
   messages_replaced: number;
 };
 
-type BrowserTracePreviewResponse = {
+type CaptureImportPreviewResponse = {
   conversations_imported: number;
   messages_imported: number;
   conversations_created: number;
   conversations_updated: number;
   messages_replaced: number;
 };
+
+type BrowserTraceImportResponse = CaptureImportResponse;
+type BrowserTracePreviewResponse = CaptureImportPreviewResponse;
+type WebSessionCaptureImportResponse = CaptureImportResponse;
+type WebSessionCapturePreviewResponse = CaptureImportPreviewResponse;
 
 type BrowserTraceNetworkCandidate = {
   service: Service;
@@ -196,6 +201,7 @@ const sourceLabel: Record<string, string> = {
   official_export: "公式エクスポート",
   browser_extension: "ブラウザ拡張",
   browser_trace: "Browser Trace",
+  web_session_capture: "Web Session Capture",
   admin_export: "管理者エクスポート",
   app_local_data: "アプリローカル",
 };
@@ -227,6 +233,9 @@ function App() {
   const [browserTracePath, setBrowserTracePath] = useState("");
   const [browserTracePreview, setBrowserTracePreview] =
     useState<BrowserTracePreviewResponse | null>(null);
+  const [webSessionCapturePath, setWebSessionCapturePath] = useState("");
+  const [webSessionCapturePreview, setWebSessionCapturePreview] =
+    useState<WebSessionCapturePreviewResponse | null>(null);
   const [networkTracePath, setNetworkTracePath] = useState("");
   const [networkTraceReport, setNetworkTraceReport] =
     useState<BrowserTraceNetworkAnalysisResponse | null>(null);
@@ -562,6 +571,93 @@ function App() {
     }
   }
 
+  async function importWebSessionCapture() {
+    const path = webSessionCapturePath.trim();
+    if (!path) {
+      setStatus("Web Session Capture JSONファイルパスを入力してください");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<WebSessionCaptureImportResponse>(
+        "import_web_session_capture",
+        { path },
+      );
+      setWebSessionCapturePreview(null);
+      await refreshMetadata();
+      if (query.trim()) {
+        await search(query);
+      }
+      setStatus(
+        `Web Session Captureを取り込みました（会話${formatNumber(
+          response.conversations_imported,
+        )}件、本文${formatNumber(response.messages_imported)}件、新規${formatNumber(
+          response.conversations_created,
+        )}件、更新${formatNumber(response.conversations_updated)}件、置換本文${formatNumber(
+          response.messages_replaced,
+        )}件）`,
+      );
+    } catch (error) {
+      recordError("Web Session Capture取り込み", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function previewWebSessionCapture(pathOverride?: string) {
+    const path = (pathOverride ?? webSessionCapturePath).trim();
+    if (!path) {
+      setStatus("Web Session Capture JSONファイルパスを入力してください");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<WebSessionCapturePreviewResponse>(
+        "preview_web_session_capture",
+        { path },
+      );
+      setWebSessionCapturePreview(response);
+      setStatus(
+        `取り込み予定: 会話${formatNumber(
+          response.conversations_imported,
+        )}件、本文${formatNumber(response.messages_imported)}件`,
+      );
+    } catch (error) {
+      setWebSessionCapturePreview(null);
+      recordError("Web Session Capture確認", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function chooseWebSessionCaptureFile() {
+    setIsBusy(true);
+    try {
+      const selectedPath = await open({
+        multiple: false,
+        directory: false,
+        filters: [
+          {
+            name: "Web session capture",
+            extensions: ["json"],
+          },
+        ],
+      });
+
+      if (typeof selectedPath === "string") {
+        setWebSessionCapturePath(selectedPath);
+        setWebSessionCapturePreview(null);
+        await previewWebSessionCapture(selectedPath);
+      }
+    } catch (error) {
+      recordError("Web Session Capture選択", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   async function analyzeNetworkTrace(pathOverride?: string) {
     const path = (pathOverride ?? networkTracePath).trim();
     if (!path) {
@@ -836,6 +932,33 @@ function App() {
             <span className="export-preview">
               {formatNumber(browserTracePreview.conversations_imported)}会話 /{" "}
               {formatNumber(browserTracePreview.messages_imported)}本文
+            </span>
+          )}
+          <label className="export-path-control">
+            Web Session
+            <input
+              value={webSessionCapturePath}
+              onChange={(event) => {
+                setWebSessionCapturePath(event.target.value);
+                setWebSessionCapturePreview(null);
+              }}
+              disabled={isBusy}
+              placeholder="~/Downloads/web-session-capture.json"
+            />
+          </label>
+          <button type="button" disabled={isBusy} onClick={chooseWebSessionCaptureFile}>
+            選択
+          </button>
+          <button type="button" disabled={isBusy} onClick={() => previewWebSessionCapture()}>
+            確認
+          </button>
+          <button type="button" disabled={isBusy} onClick={importWebSessionCapture}>
+            取り込み
+          </button>
+          {webSessionCapturePreview && (
+            <span className="export-preview">
+              {formatNumber(webSessionCapturePreview.conversations_imported)}会話 /{" "}
+              {formatNumber(webSessionCapturePreview.messages_imported)}本文
             </span>
           )}
           <button
