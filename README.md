@@ -94,7 +94,11 @@ ChatGPTで現在開いている会話を、Web Session Capture payloadとして�
 
 拡張は `https://chatgpt.com/*` と `https://chat.openai.com/*` だけで動作し、ブラウザ履歴権限や `<all_urls>` 権限は使いません。Native Messagingは、今後デスクトップアプリへ直接取り込む導線用です。
 
-デスクトップバイナリは `--native-messaging-host` でChrome Native Messagingのstdio hostとして起動できます。Chromeへのhost manifest登録とextension IDの許可設定は未実装のため、現時点の通常導線はJSONダウンロードのフォールバックです。
+デスクトップバイナリはChrome Native Messagingのstdio hostとして起動できます。拡張IDは `bkhaamaobenpdacdahbpgeoogkdpeilc` に固定されるため、デスクトップUIの `Native登録` を押すとChrome用host manifestを登録できます。CLIで登録する場合は次を使います。
+
+```sh
+./ai-chat-history-desktop --install-chrome-native-messaging-host
+```
 
 ## 検索仕様メモ
 

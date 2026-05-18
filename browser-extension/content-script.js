@@ -3,6 +3,7 @@
 
   const CAPTURE_MESSAGE_TYPE = "ai-chat-history.capture-current-chatgpt-conversation";
   const DOWNLOAD_MESSAGE_TYPE = "ai-chat-history.download-web-session-capture";
+  const DELIVERY_STATUS_MESSAGE_TYPE = "ai-chat-history.delivery-status";
   const CAPTURE_STATUS_COMPLETE = "complete";
   const CAPTURE_STATUS_TITLE_ONLY = "title_only";
   const DEFAULT_TITLE = "Untitled ChatGPT conversation";
@@ -231,12 +232,18 @@
         }
         return false;
       }
+      if (message?.type === DELIVERY_STATUS_MESSAGE_TYPE) {
+        showToast(message.message || "Captured for AI Chat History Search.");
+        sendResponse({ ok: true });
+        return false;
+      }
       return false;
     });
   }
 
   const api = {
     CAPTURE_MESSAGE_TYPE,
+    DELIVERY_STATUS_MESSAGE_TYPE,
     DOWNLOAD_MESSAGE_TYPE,
     buildCapturePayload,
     captureCurrentChatGptConversation,

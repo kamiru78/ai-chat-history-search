@@ -3,6 +3,7 @@
 
   const CAPTURE_MESSAGE_TYPE = "ai-chat-history.capture-current-chatgpt-conversation";
   const DOWNLOAD_MESSAGE_TYPE = "ai-chat-history.download-web-session-capture";
+  const DELIVERY_STATUS_MESSAGE_TYPE = "ai-chat-history.delivery-status";
   const NATIVE_HOST_NAME = "ai_chat_history_search";
 
   function isChatGptTab(tab) {
@@ -41,7 +42,11 @@
     const payload = capturePayloadFromResponse(response);
 
     try {
-      await transport.sendNativePayload(payload);
+      const nativeResponse = await transport.sendNativePayload(payload);
+      await transport.sendDeliveryStatusMessage(
+        tab.id,
+        nativeSuccessMessage(nativeResponse),
+      );
       return { delivered: "native" };
     } catch (error) {
       await transport.sendDownloadMessage(tab.id, payload);
@@ -69,10 +74,27 @@
           payload,
         });
       },
+      sendDeliveryStatusMessage(tabId, message) {
+        return chrome.tabs.sendMessage(tabId, {
+          type: DELIVERY_STATUS_MESSAGE_TYPE,
+          message,
+        });
+      },
       sendNativePayload(payload) {
         return sendNativePayload(payload);
       },
     };
+  }
+
+  function nativeSuccessMessage(response) {
+    const summary = response?.summary;
+    if (!summary) {
+      return "Captured for AI Chat History Search.";
+    }
+
+    return `Imported ${summary.conversations_imported || 0} conversations and ${
+      summary.messages_imported || 0
+    } messages into AI Chat History Search.`;
   }
 
   function sendNativePayload(payload) {
@@ -122,6 +144,7 @@
 
   const api = {
     CAPTURE_MESSAGE_TYPE,
+    DELIVERY_STATUS_MESSAGE_TYPE,
     DOWNLOAD_MESSAGE_TYPE,
     NATIVE_HOST_NAME,
     captureAndDeliver,

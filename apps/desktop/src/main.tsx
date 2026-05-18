@@ -87,6 +87,12 @@ type BrowserTracePreviewResponse = CaptureImportPreviewResponse;
 type WebSessionCaptureImportResponse = CaptureImportResponse;
 type WebSessionCapturePreviewResponse = CaptureImportPreviewResponse;
 
+type NativeHostInstallResponse = {
+  manifest_path: string;
+  host_path: string;
+  allowed_origin: string;
+};
+
 type BrowserTraceNetworkCandidate = {
   service: Service;
   method: string;
@@ -212,6 +218,8 @@ const captureStatusLabel: Record<CaptureStatus, string> = {
   failed: "取得失敗",
 };
 const retentionDaysStorageKey = "ai-chat-history.retentionDays";
+const chromeExtensionIdStorageKey = "ai-chat-history.chromeExtensionId";
+const defaultChromeExtensionId = "bkhaamaobenpdacdahbpgeoogkdpeilc";
 
 function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -239,6 +247,9 @@ function App() {
   const [networkTracePath, setNetworkTracePath] = useState("");
   const [networkTraceReport, setNetworkTraceReport] =
     useState<BrowserTraceNetworkAnalysisResponse | null>(null);
+  const [chromeExtensionId, setChromeExtensionId] = useState(
+    () => window.localStorage.getItem(chromeExtensionIdStorageKey) ?? defaultChromeExtensionId,
+  );
 
   useEffect(() => {
     void refreshMetadata();
@@ -253,6 +264,10 @@ function App() {
   useEffect(() => {
     window.localStorage.setItem(retentionDaysStorageKey, retentionDays);
   }, [retentionDays]);
+
+  useEffect(() => {
+    window.localStorage.setItem(chromeExtensionIdStorageKey, chromeExtensionId);
+  }, [chromeExtensionId]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -658,6 +673,28 @@ function App() {
     }
   }
 
+  async function installChromeNativeMessagingHost() {
+    const extensionId = chromeExtensionId.trim();
+    if (!extensionId) {
+      setStatus("Chrome拡張IDを入力してください");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const response = await invoke<NativeHostInstallResponse>(
+        "install_chrome_native_messaging_host",
+        { extensionId },
+      );
+      setChromeExtensionId(extensionId);
+      setStatus(`Native連携を登録しました: ${response.manifest_path}`);
+    } catch (error) {
+      recordError("Native連携登録", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   async function analyzeNetworkTrace(pathOverride?: string) {
     const path = (pathOverride ?? networkTracePath).trim();
     if (!path) {
@@ -971,6 +1008,20 @@ function App() {
           </button>
           <button className="danger-button" type="button" disabled={isBusy} onClick={deleteDatabase}>
             DB削除
+          </button>
+        </div>
+        <div className="native-host-row" aria-label="Chrome Native Messaging連携">
+          <label className="chrome-extension-id-control">
+            Chrome拡張ID
+            <input
+              value={chromeExtensionId}
+              onChange={(event) => setChromeExtensionId(event.target.value.trim())}
+              disabled={isBusy}
+              placeholder="abcdefghijklmnopabcdefghijklmnop"
+            />
+          </label>
+          <button type="button" disabled={isBusy} onClick={installChromeNativeMessagingHost}>
+            Native登録
           </button>
         </div>
         <div className="trace-network-row" aria-label="Browser Trace Network解析">

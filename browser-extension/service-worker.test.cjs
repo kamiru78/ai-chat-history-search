@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
+  DELIVERY_STATUS_MESSAGE_TYPE,
   DOWNLOAD_MESSAGE_TYPE,
   NATIVE_HOST_NAME,
   captureAndDeliver,
@@ -38,6 +39,10 @@ test("captureAndDeliver sends payload to native host when available", async () =
       injectContentScript: async (tabId) => calls.push(["inject", tabId]),
       sendNativePayload: async (capturedPayload) => {
         calls.push(["native", NATIVE_HOST_NAME, capturedPayload]);
+        return { ok: true, summary: { conversations_imported: 1, messages_imported: 2 } };
+      },
+      sendDeliveryStatusMessage: async (tabId, message) => {
+        calls.push(["status", tabId, DELIVERY_STATUS_MESSAGE_TYPE, message]);
       },
       sendDownloadMessage: async (tabId, capturedPayload) => {
         calls.push(["download", tabId, capturedPayload]);
@@ -49,6 +54,12 @@ test("captureAndDeliver sends payload to native host when available", async () =
   assert.deepEqual(calls, [
     ["capture", 7],
     ["native", NATIVE_HOST_NAME, payload],
+    [
+      "status",
+      7,
+      DELIVERY_STATUS_MESSAGE_TYPE,
+      "Imported 1 conversations and 2 messages into AI Chat History Search.",
+    ],
   ]);
 });
 
@@ -66,6 +77,9 @@ test("captureAndDeliver falls back to JSON download when native host is unavaila
       injectContentScript: async (tabId) => calls.push(["inject", tabId]),
       sendNativePayload: async () => {
         throw new Error("host not installed");
+      },
+      sendDeliveryStatusMessage: async (tabId, message) => {
+        calls.push(["status", tabId, message]);
       },
       sendDownloadMessage: async (tabId, capturedPayload) => {
         calls.push(["download", tabId, DOWNLOAD_MESSAGE_TYPE, capturedPayload]);
@@ -99,12 +113,19 @@ test("captureAndDeliver injects the content script when the first capture messag
       },
       injectContentScript: async (tabId) => calls.push(["inject", tabId]),
       sendNativePayload: async () => calls.push(["native"]),
+      sendDeliveryStatusMessage: async (tabId, message) => calls.push(["status", tabId, message]),
       sendDownloadMessage: async (tabId) => calls.push(["download", tabId]),
     },
   );
 
   assert.deepEqual(result, { delivered: "native" });
-  assert.deepEqual(calls, [["capture", 7], ["inject", 7], ["capture", 7], ["native"]]);
+  assert.deepEqual(calls, [
+    ["capture", 7],
+    ["inject", 7],
+    ["capture", 7],
+    ["native"],
+    ["status", 7, "Captured for AI Chat History Search."],
+  ]);
 });
 
 test("captureAndDeliver skips non-ChatGPT tabs", async () => {

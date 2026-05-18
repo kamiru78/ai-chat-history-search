@@ -3,6 +3,7 @@
   "name": "AI Chat History Capture",
   "version": "0.1.0",
   "description": "Capture the current ChatGPT conversation as Web Session Capture JSON.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtbIqoxRm/p9HWoDksyXWUBbT3vcTT45g3HgHzQwnPXYCTRqh2TchpDnbSju2W2OGjOjDAyuLtuyzU6q+4daKXNea2wr0wkLKHIysbGm94qu0ZErL3WsI9NhJ8ugGBfpKTaAYBUf9zzclUja5NbdkHx2GK5hXDQx58drqL8DUtEXsFwXhyTiOpbk467vyeU3sPezlss+9mcVrpRyLonkjwvuH7m0DD3vCmE3PYlfUYZhS+8SugjOSg2YWbVcllML3XOQSPzJUyq1QnQRX8q/2H1kLMZfZX3UEb2asAnQZrkQBvY/+El5KNpfV4Ovb0wkRykoF4iPnNM7yJ8AIR5Fc+QIDAQAB",
   "action": {
     "default_title": "Capture current ChatGPT conversation"
   },

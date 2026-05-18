@@ -121,6 +121,44 @@ select {
   opacity: 0.55;
 }
 
+.native-host-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid #d8dde5;
+  padding-top: 10px;
+}
+
+.native-host-row button,
+.native-host-row input {
+  height: 32px;
+  border: 1px solid #c9ced6;
+  border-radius: 6px;
+  padding: 0 12px;
+  background: #ffffff;
+  color: #384150;
+  font-size: 13px;
+}
+
+.native-host-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.native-host-row input {
+  width: min(320px, 58vw);
+  min-width: 220px;
+}
+
+.native-host-row button:disabled,
+.native-host-row input:disabled {
+  opacity: 0.55;
+}
+
 .trace-network-row {
   display: flex;
   flex-wrap: wrap;

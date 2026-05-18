@@ -1152,6 +1152,7 @@ Enterprise/Business / アプリ同期調査結果（2026-05-17）:
 - [x] ブラウザ連携方式を、Native Messaging、ローカル一時ファイル、Tauri側の限定ローカル受け口から選ぶ。選定時は資格情報を渡さないこと、CSRF/ローカルポート悪用を防ぐこと、ユーザー操作なしに起動しないことを条件にする。
 - [x] Native Messaging前の最小PoCとして、現在開いているChatGPT会話を `web_session_capture` JSONでダウンロードするChrome拡張を作る。
 - [x] Native Messaging hostのstdio受信口をデスクトップバイナリに追加し、拡張payloadを直接 `web_session_capture` として取り込めるようにする。
+- [x] Chrome用Native Messaging host manifest登録をCLI/デスクトップUIから実行できるようにする。
 - [ ] デスクトップUIに `ChatGPTを更新`、対象範囲、最大件数、停止、最終取得時刻、失敗件数を表示する。
 - [x] 取り込み状態を `capture_sources` に保存し、次回以降は差分更新を基本にする。
 - [x] generation stream、送信、削除、共有、設定変更など副作用のあるendpointを明示的に除外するテストを追加する。
@@ -1166,7 +1167,8 @@ Enterprise/Business / アプリ同期調査結果（2026-05-17）:
 - ブラウザ連携方式は、開発中の最小PoCではローカル一時JSONファイルを使い、プロダクトの `ChatGPTを更新` ではNative Messagingを採用する。Tauri側のlocalhost受け口はCSRF/ローカルポート悪用対策が重くなるため初期採用しない。
 - `browser-extension/` にManifest V3の最小Chrome拡張を追加済み。拡張ボタン押下時だけ現在のChatGPT会話DOMを読み、Native Messaging hostが未登録なら `web-session-capture-*.json` をダウンロードする。対象hostは `chatgpt.com` / `chat.openai.com` のみで、`history` / `<all_urls>` 権限は使わない。
 - 拡張側はNative Messaging送信を試し、失敗時だけJSONダウンロードへフォールバックする構造に変更済み。
-- デスクトップバイナリは `--native-messaging-host` 起動時にChrome Native Messagingのlength-prefixed JSONをstdin/stdoutで処理し、`import_web_session_capture` payloadをローカルSQLiteへ直接取り込む。OSごとのhost manifest登録と、unpacked extension IDを許可する設定はまだ未実装。
+- デスクトップバイナリは `--native-messaging-host` 起動時、またはChromeが渡す `chrome-extension://.../` origin引数付き起動時に、Chrome Native Messagingのlength-prefixed JSONをstdin/stdoutで処理し、`import_web_session_capture` payloadをローカルSQLiteへ直接取り込む。
+- Chrome拡張には固定public keyを入れ、unpacked extension IDを `bkhaamaobenpdacdahbpgeoogkdpeilc` に安定化した。Chrome用host manifestは、CLIの `--install-chrome-native-messaging-host` またはデスクトップUIの `Native登録` から登録できる。現時点ではChrome向けのみで、Edge/Brave/ArcやWindows registry登録は後続対応。
 - Network解析の分類器では、generation streamに加えて送信、削除、共有、設定変更などの副作用endpointを `side_effect` / `do_not_call_directly` として分類し、履歴一覧・会話本文候補から除外するテストを追加済み。
 
 ## 8.4 Phase 3: 品質改善

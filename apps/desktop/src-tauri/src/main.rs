@@ -22,6 +22,8 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 const MENU_SHOW: &str = "show";
 const MENU_QUIT: &str = "quit";
+const DEFAULT_CHROME_EXTENSION_ID: &str = "bkhaamaobenpdacdahbpgeoogkdpeilc";
+const NATIVE_HOST_NAME: &str = "ai_chat_history_search";
 const NATIVE_HOST_IMPORT_WEB_SESSION_CAPTURE: &str = "import_web_session_capture";
 const NATIVE_HOST_MAX_MESSAGE_BYTES: usize = 10 * 1024 * 1024;
 
@@ -101,6 +103,23 @@ struct WebSessionCaptureImportResponse {
 struct WebSessionCapturePreviewResponse {
     #[serde(flatten)]
     summary: CaptureImportSummary,
+}
+
+#[derive(Debug, Serialize)]
+struct NativeHostInstallResponse {
+    manifest_path: String,
+    host_path: String,
+    allowed_origin: String,
+}
+
+#[derive(Debug, Serialize)]
+struct NativeHostManifest {
+    name: String,
+    description: String,
+    path: String,
+    #[serde(rename = "type")]
+    host_type: String,
+    allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -401,6 +420,13 @@ fn analyze_browser_trace_network(
     Ok(BrowserTraceNetworkAnalysisResponse { report })
 }
 
+#[tauri::command]
+fn install_chrome_native_messaging_host(
+    extension_id: String,
+) -> Result<NativeHostInstallResponse, String> {
+    install_chrome_native_messaging_host_for_current_exe(&extension_id)
+}
+
 fn validate_retention_days(days: i64) -> Result<i64, String> {
     if days < 1 {
         Err("retention days must be greater than zero".to_owned())
@@ -420,6 +446,81 @@ fn open_store() -> Result<ConversationStore, String> {
         path: default_database_path(),
     })
     .map_err(|error| error.to_string())
+}
+
+fn install_chrome_native_messaging_host_for_current_exe(
+    extension_id: &str,
+) -> Result<NativeHostInstallResponse, String> {
+    let host_path = std::env::current_exe()
+        .map_err(|error| format!("failed to get current executable path: {error}"))?;
+    let manifest_dir = chrome_native_messaging_host_dir()?;
+    install_chrome_native_messaging_host_at(extension_id, &host_path, &manifest_dir)
+}
+
+fn install_chrome_native_messaging_host_at(
+    extension_id: &str,
+    host_path: &Path,
+    manifest_dir: &Path,
+) -> Result<NativeHostInstallResponse, String> {
+    let extension_id = validate_chrome_extension_id(extension_id)?;
+    if !host_path.is_absolute() {
+        return Err(format!(
+            "native messaging host path must be absolute: {}",
+            host_path.display()
+        ));
+    }
+
+    fs::create_dir_all(manifest_dir)
+        .map_err(|error| format!("failed to create {}: {error}", manifest_dir.display()))?;
+    let manifest_path = manifest_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+    let allowed_origin = format!("chrome-extension://{extension_id}/");
+    let manifest = NativeHostManifest {
+        name: NATIVE_HOST_NAME.to_owned(),
+        description: "AI Chat History Search Native Messaging Host".to_owned(),
+        path: host_path.display().to_string(),
+        host_type: "stdio".to_owned(),
+        allowed_origins: vec![allowed_origin.clone()],
+    };
+    let contents = serde_json::to_string_pretty(&manifest)
+        .map_err(|error| format!("failed to encode native host manifest: {error}"))?
+        + "\n";
+    fs::write(&manifest_path, contents)
+        .map_err(|error| format!("failed to write {}: {error}", manifest_path.display()))?;
+
+    Ok(NativeHostInstallResponse {
+        manifest_path: manifest_path.display().to_string(),
+        host_path: host_path.display().to_string(),
+        allowed_origin,
+    })
+}
+
+fn validate_chrome_extension_id(extension_id: &str) -> Result<String, String> {
+    let trimmed = extension_id.trim();
+    if trimmed.len() != 32 || !trimmed.bytes().all(|byte| matches!(byte, b'a'..=b'p')) {
+        return Err("Chrome extension ID must be 32 lowercase letters from a to p".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn chrome_native_messaging_host_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_owned())?;
+    Ok(PathBuf::from(home).join("Library/Application Support/Google/Chrome/NativeMessagingHosts"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn chrome_native_messaging_host_dir() -> Result<PathBuf, String> {
+    if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Ok(PathBuf::from(config_home).join("google-chrome/NativeMessagingHosts"));
+    }
+
+    let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_owned())?;
+    Ok(PathBuf::from(home).join(".config/google-chrome/NativeMessagingHosts"))
+}
+
+#[cfg(target_os = "windows")]
+fn chrome_native_messaging_host_dir() -> Result<PathBuf, String> {
+    Err("Chrome Native Messaging host install is not implemented for Windows yet".to_owned())
 }
 
 fn run_native_messaging_host() -> Result<(), String> {
@@ -658,10 +759,30 @@ fn run_open_command<const N: usize>(program: &str, args: [&str; N]) -> Result<()
 }
 
 fn main() {
-    if std::env::args().any(|arg| arg == "--native-messaging-host") {
+    let args = std::env::args().collect::<Vec<_>>();
+    if should_run_native_messaging_host(&args) {
         if let Err(error) = run_native_messaging_host() {
             eprintln!("native messaging host failed: {error}");
             std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(extension_id) = cli_arg_value_or_default(
+        &args,
+        "--install-chrome-native-messaging-host",
+        DEFAULT_CHROME_EXTENSION_ID,
+    ) {
+        match install_chrome_native_messaging_host_for_current_exe(&extension_id) {
+            Ok(response) => {
+                println!(
+                    "installed Chrome Native Messaging host manifest: {}",
+                    response.manifest_path
+                );
+            }
+            Err(error) => {
+                eprintln!("failed to install Chrome Native Messaging host: {error}");
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -688,11 +809,35 @@ fn main() {
             import_web_session_capture,
             preview_web_session_capture,
             analyze_browser_trace_network,
+            install_chrome_native_messaging_host,
             delete_official_import_bodies,
             open_conversation_url
         ])
         .run(tauri::generate_context!())
         .expect("failed to run desktop app");
+}
+
+fn should_run_native_messaging_host(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .any(|arg| arg == "--native-messaging-host" || arg.starts_with("chrome-extension://"))
+}
+
+fn cli_arg_value(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2)
+        .find_map(|window| (window[0] == flag).then(|| window[1].clone()))
+}
+
+fn cli_arg_value_or_default(args: &[String], flag: &str, default_value: &str) -> Option<String> {
+    if let Some(value) = cli_arg_value(args, flag) {
+        if !value.starts_with("--") {
+            return Some(value);
+        }
+    }
+
+    args.iter()
+        .any(|arg| arg == flag)
+        .then(|| default_value.to_owned())
 }
 
 fn global_shortcut_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -827,6 +972,46 @@ mod tests {
     }
 
     #[test]
+    fn native_messaging_mode_detects_dev_flag_and_chrome_origin() {
+        assert!(should_run_native_messaging_host(&[
+            "app".to_owned(),
+            "--native-messaging-host".to_owned()
+        ]));
+        assert!(should_run_native_messaging_host(&[
+            "app".to_owned(),
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/".to_owned()
+        ]));
+        assert!(!should_run_native_messaging_host(&["app".to_owned()]));
+    }
+
+    #[test]
+    fn cli_arg_value_reads_following_value() {
+        assert_eq!(
+            cli_arg_value(
+                &[
+                    "app".to_owned(),
+                    "--install-chrome-native-messaging-host".to_owned(),
+                    "abcdefghijklmnopabcdefghijklmnop".to_owned()
+                ],
+                "--install-chrome-native-messaging-host"
+            ),
+            Some("abcdefghijklmnopabcdefghijklmnop".to_owned())
+        );
+        assert_eq!(cli_arg_value(&["app".to_owned()], "--missing"), None);
+        assert_eq!(
+            cli_arg_value_or_default(
+                &[
+                    "app".to_owned(),
+                    "--install-chrome-native-messaging-host".to_owned()
+                ],
+                "--install-chrome-native-messaging-host",
+                DEFAULT_CHROME_EXTENSION_ID
+            ),
+            Some(DEFAULT_CHROME_EXTENSION_ID.to_owned())
+        );
+    }
+
+    #[test]
     fn sqlite_database_paths_include_wal_and_shm_sidecars() {
         let path = PathBuf::from("/tmp/history.sqlite3");
 
@@ -885,6 +1070,80 @@ mod tests {
         let _ = fs::remove_file(&base);
         let _ = fs::remove_file(&wal);
         let _ = fs::remove_file(&shm);
+    }
+
+    #[test]
+    fn validates_chrome_extension_id_shape() {
+        assert_eq!(
+            validate_chrome_extension_id(DEFAULT_CHROME_EXTENSION_ID).unwrap(),
+            DEFAULT_CHROME_EXTENSION_ID
+        );
+        assert!(validate_chrome_extension_id("abcdefghijklmnop").is_err());
+        assert!(validate_chrome_extension_id("abcdefghijklmnopabcdefghijklmnoq").is_err());
+        assert!(validate_chrome_extension_id("ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP").is_err());
+    }
+
+    #[test]
+    fn installs_chrome_native_messaging_manifest() {
+        let manifest_dir = temp_directory_path("native-manifest");
+        let host_path = manifest_dir.join("ai-chat-history-desktop");
+
+        fs::create_dir_all(&manifest_dir).unwrap();
+        fs::write(&host_path, b"host").unwrap();
+
+        let response = install_chrome_native_messaging_host_at(
+            DEFAULT_CHROME_EXTENSION_ID,
+            &host_path,
+            &manifest_dir,
+        )
+        .unwrap();
+        let manifest_path = manifest_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let host_path_string = host_path.display().to_string();
+        let allowed_origin = format!("chrome-extension://{DEFAULT_CHROME_EXTENSION_ID}/");
+
+        assert_eq!(response.manifest_path, manifest_path.display().to_string());
+        assert_eq!(response.host_path, host_path_string);
+        assert_eq!(response.allowed_origin, allowed_origin);
+        assert_eq!(
+            manifest
+                .pointer("/name")
+                .and_then(serde_json::Value::as_str),
+            Some(NATIVE_HOST_NAME)
+        );
+        assert_eq!(
+            manifest
+                .pointer("/path")
+                .and_then(serde_json::Value::as_str),
+            Some(response.host_path.as_str())
+        );
+        assert_eq!(
+            manifest
+                .pointer("/type")
+                .and_then(serde_json::Value::as_str),
+            Some("stdio")
+        );
+        assert_eq!(
+            manifest
+                .pointer("/allowed_origins/0")
+                .and_then(serde_json::Value::as_str),
+            Some(response.allowed_origin.as_str())
+        );
+
+        let _ = fs::remove_dir_all(&manifest_dir);
+    }
+
+    #[test]
+    fn native_messaging_manifest_requires_absolute_host_path() {
+        let manifest_dir = temp_directory_path("native-manifest-relative");
+
+        assert!(install_chrome_native_messaging_host_at(
+            DEFAULT_CHROME_EXTENSION_ID,
+            Path::new("relative-host"),
+            &manifest_dir,
+        )
+        .is_err());
     }
 
     #[test]
@@ -996,8 +1255,12 @@ mod tests {
     }
 
     fn temp_database_path(label: &str) -> PathBuf {
+        temp_directory_path(label).with_extension("sqlite3")
+    }
+
+    fn temp_directory_path(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "ai-chat-history-{label}-{}-{}.sqlite3",
+            "ai-chat-history-{label}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
