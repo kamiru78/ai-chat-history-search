@@ -2,9 +2,10 @@ use ai_chat_history_core::{
     analyze_browser_trace_network_path, default_database_path, import_browser_trace_file,
     import_official_export_file, import_web_session_capture_file, import_web_session_capture_json,
     preview_browser_trace_file, preview_official_export_file, preview_web_session_capture_file,
-    scan_browser_history, BrowserTraceNetworkReport, CaptureImportSummary, ConnectionOptions,
-    ConversationStore, IndexStatus, OfficialImportBodyDeleteResult, OfficialImportSummary,
-    RetentionCleanupResult, ScanOptions, SearchFilters, SearchResult, Service,
+    scan_browser_history, BrowserTraceNetworkReport, CaptureImportSummary, CaptureSourceRecord,
+    ConnectionOptions, ConversationStore, IndexStatus, OfficialImportBodyDeleteResult,
+    OfficialImportSummary, RetentionCleanupResult, ScanOptions, SearchFilters, SearchResult,
+    Service,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -197,6 +198,14 @@ fn list_filter_options() -> Result<FilterOptions, String> {
     let browsers = store.list_browsers().map_err(|error| error.to_string())?;
 
     Ok(FilterOptions { browsers })
+}
+
+#[tauri::command]
+fn list_capture_sources() -> Result<Vec<CaptureSourceRecord>, String> {
+    let store = open_store()?;
+    store
+        .list_capture_sources()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -798,6 +807,7 @@ fn main() {
             search_conversations,
             scan_history,
             list_filter_options,
+            list_capture_sources,
             get_index_status,
             delete_local_database,
             optimize_local_database,

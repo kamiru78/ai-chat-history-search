@@ -121,6 +121,57 @@ select {
   opacity: 0.55;
 }
 
+.web-session-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid #d8dde5;
+  padding-top: 10px;
+}
+
+.web-session-row button,
+.web-session-row input,
+.web-session-row select {
+  height: 32px;
+  border: 1px solid #c9ced6;
+  border-radius: 6px;
+  padding: 0 12px;
+  background: #ffffff;
+  color: #384150;
+  font-size: 13px;
+}
+
+.web-session-row button:first-child {
+  border-color: #2458c2;
+  background: #2458c2;
+  color: #ffffff;
+}
+
+.web-session-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.web-session-row input {
+  width: 72px;
+}
+
+.web-session-metric {
+  color: #384150;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.web-session-row button:disabled,
+.web-session-row input:disabled,
+.web-session-row select:disabled {
+  opacity: 0.55;
+}
+
 .native-host-row {
   display: flex;
   flex-wrap: wrap;

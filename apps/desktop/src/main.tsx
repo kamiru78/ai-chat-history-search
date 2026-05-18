@@ -87,6 +87,18 @@ type BrowserTracePreviewResponse = CaptureImportPreviewResponse;
 type WebSessionCaptureImportResponse = CaptureImportResponse;
 type WebSessionCapturePreviewResponse = CaptureImportPreviewResponse;
 
+type CaptureSourceRecord = {
+  id: string;
+  source_type: string;
+  service: Service;
+  account_label: string;
+  workspace_label: string;
+  permission_scope: string;
+  last_captured_at: string | null;
+  status: string;
+  failed_conversation_count: number;
+};
+
 type NativeHostInstallResponse = {
   manifest_path: string;
   host_path: string;
@@ -220,6 +232,10 @@ const captureStatusLabel: Record<CaptureStatus, string> = {
 const retentionDaysStorageKey = "ai-chat-history.retentionDays";
 const chromeExtensionIdStorageKey = "ai-chat-history.chromeExtensionId";
 const defaultChromeExtensionId = "bkhaamaobenpdacdahbpgeoogkdpeilc";
+const webSessionScopeLabel: Record<string, string> = {
+  current_conversation: "現在の会話",
+  recent_conversations: "最近の会話",
+};
 
 function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -231,6 +247,7 @@ function App() {
   const [selectedBrowsers, setSelectedBrowsers] = useState<string[]>([]);
   const [browserOptions, setBrowserOptions] = useState<string[]>([]);
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
+  const [captureSources, setCaptureSources] = useState<CaptureSourceRecord[]>([]);
   const [errorLog, setErrorLog] = useState<ErrorLogEntry[]>([]);
   const [retentionDays, setRetentionDays] = useState(
     () => window.localStorage.getItem(retentionDaysStorageKey) ?? "0",
@@ -250,6 +267,8 @@ function App() {
   const [chromeExtensionId, setChromeExtensionId] = useState(
     () => window.localStorage.getItem(chromeExtensionIdStorageKey) ?? defaultChromeExtensionId,
   );
+  const [webSessionScope, setWebSessionScope] = useState("current_conversation");
+  const [webSessionMaxCount, setWebSessionMaxCount] = useState("1");
 
   useEffect(() => {
     void refreshMetadata();
@@ -695,6 +714,34 @@ function App() {
     }
   }
 
+  async function startChatGptUpdate() {
+    const extensionId = chromeExtensionId.trim() || defaultChromeExtensionId;
+    const maxCount = Number(webSessionMaxCount);
+    if (!Number.isFinite(maxCount) || maxCount < 1) {
+      setStatus("最大件数は1以上を指定してください");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      await invoke<NativeHostInstallResponse>("install_chrome_native_messaging_host", {
+        extensionId,
+      });
+      setChromeExtensionId(extensionId);
+      await invoke("open_conversation_url", { url: "https://chatgpt.com/" });
+      await loadCaptureSources();
+      setStatus(
+        `ChatGPTを開きました（対象: ${webSessionScopeLabel[webSessionScope]} / 最大${formatNumber(
+          maxCount,
+        )}件）`,
+      );
+    } catch (error) {
+      recordError("ChatGPT更新", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   async function analyzeNetworkTrace(pathOverride?: string) {
     const path = (pathOverride ?? networkTracePath).trim();
     if (!path) {
@@ -790,7 +837,7 @@ function App() {
   }
 
   async function refreshMetadata() {
-    await Promise.all([loadFilterOptions(), loadIndexStatus()]);
+    await Promise.all([loadFilterOptions(), loadIndexStatus(), loadCaptureSources()]);
   }
 
   async function loadFilterOptions() {
@@ -812,6 +859,15 @@ function App() {
       setIndexStatus(nextStatus);
     } catch (error) {
       recordError("インデックス状況", error);
+    }
+  }
+
+  async function loadCaptureSources() {
+    try {
+      const nextSources = await invoke<CaptureSourceRecord[]>("list_capture_sources");
+      setCaptureSources(nextSources);
+    } catch (error) {
+      recordError("取得元状況", error);
     }
   }
 
@@ -851,6 +907,12 @@ function App() {
   function toggleBrowser(browser: string) {
     setSelectedBrowsers((current) => toggleValue(current, browser));
   }
+
+  const webSessionSource = captureSources.find(
+    (source) => source.source_type === "web_session_capture" && source.service === "chatgpt",
+  );
+  const webSessionLastCapturedAt = webSessionSource?.last_captured_at ?? null;
+  const webSessionFailedCount = webSessionSource?.failed_conversation_count ?? 0;
 
   return (
     <main className="app-shell">
@@ -1009,6 +1071,44 @@ function App() {
           <button className="danger-button" type="button" disabled={isBusy} onClick={deleteDatabase}>
             DB削除
           </button>
+        </div>
+        <div className="web-session-row" aria-label="ChatGPT Web Session Capture">
+          <button type="button" disabled={isBusy} onClick={startChatGptUpdate}>
+            ChatGPTを更新
+          </button>
+          <label>
+            対象範囲
+            <select
+              value={webSessionScope}
+              onChange={(event) => setWebSessionScope(event.target.value)}
+              disabled={isBusy}
+            >
+              <option value="current_conversation">現在の会話</option>
+              <option value="recent_conversations" disabled>
+                最近の会話
+              </option>
+            </select>
+          </label>
+          <label>
+            最大件数
+            <input
+              type="number"
+              min="1"
+              max="1"
+              value={webSessionMaxCount}
+              onChange={(event) => setWebSessionMaxCount(event.target.value)}
+              disabled={isBusy || webSessionScope === "current_conversation"}
+            />
+          </label>
+          <button type="button" disabled>
+            停止
+          </button>
+          <span className="web-session-metric">
+            最終取得 {formatDateOrDash(webSessionLastCapturedAt)}
+          </span>
+          <span className="web-session-metric">
+            失敗 {formatNumber(webSessionFailedCount)}件
+          </span>
         </div>
         <div className="native-host-row" aria-label="Chrome Native Messaging連携">
           <label className="chrome-extension-id-control">

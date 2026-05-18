@@ -7,9 +7,9 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::model::{
-    CaptureImportSummary, CaptureSourceDescriptor, CaptureSourceType, CaptureStatus,
-    CapturedConversation, CapturedMessage, ConversationRecord, IndexBucket, IndexStatus,
-    OfficialImportBodyDeleteResult, OfficialImportConversation, OfficialImportSummary,
+    CaptureImportSummary, CaptureSourceDescriptor, CaptureSourceRecord, CaptureSourceType,
+    CaptureStatus, CapturedConversation, CapturedMessage, ConversationRecord, IndexBucket,
+    IndexStatus, OfficialImportBodyDeleteResult, OfficialImportConversation, OfficialImportSummary,
     RetentionCleanupResult, SearchFilters, SearchResult,
 };
 use crate::service::Service;
@@ -191,6 +191,65 @@ impl ConversationStore {
         }
 
         Ok(browsers)
+    }
+
+    pub fn list_capture_sources(&self) -> Result<Vec<CaptureSourceRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+              s.id,
+              s.source_type,
+              s.service,
+              COALESCE(s.account_label, ''),
+              COALESCE(s.workspace_label, ''),
+              COALESCE(s.permission_scope, ''),
+              s.last_captured_at,
+              s.status,
+              (
+                SELECT COUNT(DISTINCT c.id)
+                  FROM conversation_visits v
+                  JOIN conversations c ON c.id = v.conversation_id
+                 WHERE v.source = s.source_type
+                   AND c.service = s.service
+                   AND COALESCE(NULLIF(v.browser, ''), 'default') =
+                       COALESCE(NULLIF(s.account_label, ''), 'default')
+                   AND COALESCE(NULLIF(v.profile, ''), 'default') =
+                       COALESCE(NULLIF(s.workspace_label, ''), 'default')
+                   AND c.capture_status = ?1
+              ) AS failed_conversation_count
+              FROM capture_sources s
+             ORDER BY
+              s.last_captured_at IS NULL,
+              s.last_captured_at DESC,
+              s.source_type,
+              s.service,
+              s.account_label,
+              s.workspace_label
+            "#,
+        )?;
+        let rows = statement.query_map([CaptureStatus::Failed.as_str()], |row| {
+            let source_type: String = row.get(1)?;
+            let service: String = row.get(2)?;
+            Ok(CaptureSourceRecord {
+                id: row.get(0)?,
+                source_type: CaptureSourceType::from_str(&source_type)
+                    .unwrap_or(CaptureSourceType::AppLocalData),
+                service: Service::from_str(&service).unwrap_or(Service::ChatGpt),
+                account_label: row.get(3)?,
+                workspace_label: row.get(4)?,
+                permission_scope: row.get(5)?,
+                last_captured_at: row.get(6)?,
+                status: row.get(7)?,
+                failed_conversation_count: row.get::<_, i64>(8)?.max(0) as usize,
+            })
+        })?;
+        let mut records = Vec::new();
+
+        for row in rows {
+            records.push(row?);
+        }
+
+        Ok(records)
     }
 
     pub fn index_status(&self) -> Result<IndexStatus> {
@@ -1751,6 +1810,45 @@ mod tests {
         assert!(status.capture_sources.iter().any(|bucket| bucket.label
             == CaptureSourceType::WebSessionCapture.as_str()
             && bucket.count == 1));
+        Ok(())
+    }
+
+    #[test]
+    fn list_capture_sources_includes_last_capture_and_failures() -> Result<()> {
+        let db = TempDb::new("capture-source-details");
+        let mut store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        store.import_captured_conversations(&[
+            captured_conversation(
+                "chatgpt:web-session-ok",
+                Service::ChatGpt,
+                "Web Session成功",
+                "https://chatgpt.com/c/web-session-ok",
+                CaptureSourceType::WebSessionCapture,
+                CaptureStatus::Complete,
+                "保存できた本文",
+            ),
+            captured_conversation(
+                "chatgpt:web-session-failed",
+                Service::ChatGpt,
+                "Web Session失敗",
+                "https://chatgpt.com/c/web-session-failed",
+                CaptureSourceType::WebSessionCapture,
+                CaptureStatus::Failed,
+                "失敗扱いの本文",
+            ),
+        ])?;
+
+        let sources = store.list_capture_sources()?;
+
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].source_type, CaptureSourceType::WebSessionCapture);
+        assert_eq!(sources[0].service, Service::ChatGpt);
+        assert_eq!(sources[0].status, "active");
+        assert_eq!(
+            sources[0].last_captured_at,
+            Some(Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap())
+        );
+        assert_eq!(sources[0].failed_conversation_count, 1);
         Ok(())
     }
 

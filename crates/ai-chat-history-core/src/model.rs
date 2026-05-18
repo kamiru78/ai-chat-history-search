@@ -89,6 +89,19 @@ pub struct CaptureSourceDescriptor {
     pub permission_scope: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaptureSourceRecord {
+    pub id: String,
+    pub source_type: CaptureSourceType,
+    pub service: Service,
+    pub account_label: String,
+    pub workspace_label: String,
+    pub permission_scope: String,
+    pub last_captured_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub failed_conversation_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedConversation {
     pub id: String,

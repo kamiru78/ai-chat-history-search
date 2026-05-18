@@ -100,6 +100,8 @@ ChatGPTで現在開いている会話を、Web Session Capture payloadとして�
 ./ai-chat-history-desktop --install-chrome-native-messaging-host
 ```
 
+デスクトップUIの `ChatGPTを更新` はNative host登録を確認してChatGPT Webを開きます。現在の最小実装では、会話ページで拡張ボタンを押すと、その会話がNative Messaging経由で直接取り込まれます。
+
 ## 検索仕様メモ
 
 - SQLite FTS5を主検索に使います。

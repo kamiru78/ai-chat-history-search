@@ -20,9 +20,9 @@ pub use browser_trace_network::{
 };
 pub use db::{default_database_path, ConnectionOptions, ConversationStore};
 pub use model::{
-    CaptureImportSummary, CaptureSourceDescriptor, CaptureSourceType, CaptureStatus,
-    CapturedConversation, CapturedMessage, ConversationRecord, IndexBucket, IndexStatus,
-    OfficialImportBodyDeleteResult, OfficialImportConversation, OfficialImportMessage,
+    CaptureImportSummary, CaptureSourceDescriptor, CaptureSourceRecord, CaptureSourceType,
+    CaptureStatus, CapturedConversation, CapturedMessage, ConversationRecord, IndexBucket,
+    IndexStatus, OfficialImportBodyDeleteResult, OfficialImportConversation, OfficialImportMessage,
     OfficialImportSummary, RetentionCleanupResult, SearchFilters, SearchResult,
 };
 pub use official_export::{import_official_export_file, preview_official_export_file};
