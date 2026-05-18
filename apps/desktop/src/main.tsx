@@ -105,6 +105,17 @@ type NativeHostInstallResponse = {
   allowed_origin: string;
 };
 
+type NativeHostStatusResponse = {
+  manifest_path: string;
+  expected_host_path: string;
+  expected_allowed_origin: string;
+  manifest_exists: boolean;
+  installed: boolean;
+  host_path: string | null;
+  allowed_origins: string[];
+  issues: string[];
+};
+
 type BrowserTraceNetworkCandidate = {
   service: Service;
   method: string;
@@ -236,6 +247,33 @@ const webSessionScopeLabel: Record<string, string> = {
   current_conversation: "現在の会話",
   recent_conversations: "最近の会話",
 };
+const nativeHostIssueLabel: Record<string, string> = {
+  manifest_not_found: "manifestなし",
+  manifest_read_failed: "manifest読取不可",
+  manifest_json_invalid: "manifest不正",
+  name_mismatch: "host名不一致",
+  type_mismatch: "stdio以外",
+  host_path_mismatch: "host path要更新",
+  allowed_origin_missing: "拡張ID未許可",
+};
+
+function formatNativeHostIssue(issue: string) {
+  const key = issue.split(":", 1)[0];
+  return nativeHostIssueLabel[key] ?? issue;
+}
+
+function nativeHostStatusFromInstall(response: NativeHostInstallResponse): NativeHostStatusResponse {
+  return {
+    manifest_path: response.manifest_path,
+    expected_host_path: response.host_path,
+    expected_allowed_origin: response.allowed_origin,
+    manifest_exists: true,
+    installed: true,
+    host_path: response.host_path,
+    allowed_origins: [response.allowed_origin],
+    issues: [],
+  };
+}
 
 function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -267,6 +305,7 @@ function App() {
   const [chromeExtensionId, setChromeExtensionId] = useState(
     () => window.localStorage.getItem(chromeExtensionIdStorageKey) ?? defaultChromeExtensionId,
   );
+  const [nativeHostStatus, setNativeHostStatus] = useState<NativeHostStatusResponse | null>(null);
   const [webSessionScope, setWebSessionScope] = useState("current_conversation");
   const [webSessionMaxCount, setWebSessionMaxCount] = useState("1");
 
@@ -706,9 +745,19 @@ function App() {
         { extensionId },
       );
       setChromeExtensionId(extensionId);
+      setNativeHostStatus(nativeHostStatusFromInstall(response));
       setStatus(`Native連携を登録しました: ${response.manifest_path}`);
     } catch (error) {
       recordError("Native連携登録", error);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function checkChromeNativeMessagingHost() {
+    setIsBusy(true);
+    try {
+      await loadNativeHostStatus(undefined, false);
     } finally {
       setIsBusy(false);
     }
@@ -724,10 +773,11 @@ function App() {
 
     setIsBusy(true);
     try {
-      await invoke<NativeHostInstallResponse>("install_chrome_native_messaging_host", {
+      const response = await invoke<NativeHostInstallResponse>("install_chrome_native_messaging_host", {
         extensionId,
       });
       setChromeExtensionId(extensionId);
+      setNativeHostStatus(nativeHostStatusFromInstall(response));
       await invoke("open_conversation_url", { url: "https://chatgpt.com/" });
       await loadCaptureSources();
       setStatus(
@@ -837,7 +887,12 @@ function App() {
   }
 
   async function refreshMetadata() {
-    await Promise.all([loadFilterOptions(), loadIndexStatus(), loadCaptureSources()]);
+    await Promise.all([
+      loadFilterOptions(),
+      loadIndexStatus(),
+      loadCaptureSources(),
+      loadNativeHostStatus(),
+    ]);
   }
 
   async function loadFilterOptions() {
@@ -868,6 +923,33 @@ function App() {
       setCaptureSources(nextSources);
     } catch (error) {
       recordError("取得元状況", error);
+    }
+  }
+
+  async function loadNativeHostStatus(extensionIdOverride?: string, quiet = true) {
+    const extensionId =
+      (extensionIdOverride ?? chromeExtensionId).trim() || defaultChromeExtensionId;
+    try {
+      const nextStatus = await invoke<NativeHostStatusResponse>(
+        "get_chrome_native_messaging_host_status",
+        { extensionId },
+      );
+      setChromeExtensionId(extensionId);
+      setNativeHostStatus(nextStatus);
+      if (!quiet) {
+        const issueText = nextStatus.issues.map(formatNativeHostIssue).join(" / ");
+        setStatus(
+          nextStatus.installed
+            ? `Native連携は登録済みです: ${nextStatus.manifest_path}`
+            : `Native連携は要確認です: ${issueText || nextStatus.manifest_path}`,
+        );
+      }
+      return nextStatus;
+    } catch (error) {
+      if (!quiet) {
+        recordError("Native連携確認", error);
+      }
+      return null;
     }
   }
 
@@ -913,6 +995,25 @@ function App() {
   );
   const webSessionLastCapturedAt = webSessionSource?.last_captured_at ?? null;
   const webSessionFailedCount = webSessionSource?.failed_conversation_count ?? 0;
+  const nativeHostStatusKind = nativeHostStatus?.installed
+    ? "ready"
+    : nativeHostStatus?.manifest_exists
+      ? "stale"
+      : nativeHostStatus
+        ? "missing"
+        : "unknown";
+  const nativeHostStatusText =
+    nativeHostStatusKind === "ready"
+      ? "Native状態 登録済み"
+      : nativeHostStatusKind === "stale"
+        ? "Native状態 要再登録"
+        : nativeHostStatusKind === "missing"
+          ? "Native状態 未登録"
+          : "Native状態 未確認";
+  const nativeHostIssueText =
+    nativeHostStatus && !nativeHostStatus.installed
+      ? nativeHostStatus.issues.map(formatNativeHostIssue).join(" / ")
+      : "";
 
   return (
     <main className="app-shell">
@@ -1115,7 +1216,10 @@ function App() {
             Chrome拡張ID
             <input
               value={chromeExtensionId}
-              onChange={(event) => setChromeExtensionId(event.target.value.trim())}
+              onChange={(event) => {
+                setChromeExtensionId(event.target.value.trim());
+                setNativeHostStatus(null);
+              }}
               disabled={isBusy}
               placeholder="abcdefghijklmnopabcdefghijklmnop"
             />
@@ -1123,6 +1227,17 @@ function App() {
           <button type="button" disabled={isBusy} onClick={installChromeNativeMessagingHost}>
             Native登録
           </button>
+          <button type="button" disabled={isBusy} onClick={checkChromeNativeMessagingHost}>
+            確認
+          </button>
+          <span
+            className="native-host-status"
+            data-state={nativeHostStatusKind}
+            title={nativeHostStatus?.manifest_path ?? ""}
+          >
+            {nativeHostStatusText}
+            {nativeHostIssueText ? `（${nativeHostIssueText}）` : ""}
+          </span>
         </div>
         <div className="trace-network-row" aria-label="Browser Trace Network解析">
           <label className="network-trace-path-control">

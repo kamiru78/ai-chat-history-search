@@ -100,7 +100,7 @@ ChatGPTで現在開いている会話を、Web Session Capture payloadとして�
 ./ai-chat-history-desktop --install-chrome-native-messaging-host
 ```
 
-デスクトップUIの `ChatGPTを更新` はNative host登録を確認してChatGPT Webを開きます。現在の最小実装では、会話ページで拡張ボタンを押すと、その会話がNative Messaging経由で直接取り込まれます。
+デスクトップUIの `Native登録` はhost manifestを書き込み、`確認` は現在のmanifestがこのデスクトップ実行ファイルと指定した拡張IDを向いているかを読み戻します。`ChatGPTを更新` はNative host登録を確認してChatGPT Webを開きます。現在の最小実装では、会話ページで拡張ボタンを押すと、その会話がNative Messaging経由で直接取り込まれます。
 
 ## 検索仕様メモ
 

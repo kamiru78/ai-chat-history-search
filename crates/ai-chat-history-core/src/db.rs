@@ -227,26 +227,25 @@ impl ConversationStore {
               s.workspace_label
             "#,
         )?;
-        let rows = statement.query_map([CaptureStatus::Failed.as_str()], |row| {
+        let mut rows = statement.query([CaptureStatus::Failed.as_str()])?;
+        let mut records = Vec::new();
+
+        while let Some(row) = rows.next()? {
             let source_type: String = row.get(1)?;
             let service: String = row.get(2)?;
-            Ok(CaptureSourceRecord {
+            records.push(CaptureSourceRecord {
                 id: row.get(0)?,
                 source_type: CaptureSourceType::from_str(&source_type)
-                    .unwrap_or(CaptureSourceType::AppLocalData),
-                service: Service::from_str(&service).unwrap_or(Service::ChatGpt),
+                    .with_context(|| format!("unknown capture source type: {source_type}"))?,
+                service: Service::from_str(&service)
+                    .with_context(|| format!("unknown capture source service: {service}"))?,
                 account_label: row.get(3)?,
                 workspace_label: row.get(4)?,
                 permission_scope: row.get(5)?,
                 last_captured_at: row.get(6)?,
                 status: row.get(7)?,
                 failed_conversation_count: row.get::<_, i64>(8)?.max(0) as usize,
-            })
-        })?;
-        let mut records = Vec::new();
-
-        for row in rows {
-            records.push(row?);
+            });
         }
 
         Ok(records)
@@ -1849,6 +1848,76 @@ mod tests {
             Some(Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap())
         );
         assert_eq!(sources[0].failed_conversation_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn list_capture_sources_rejects_unknown_source_type() -> Result<()> {
+        let db = TempDb::new("capture-source-invalid-type");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        let now = Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap();
+        store.connection.execute(
+            r#"
+            INSERT INTO capture_sources (
+              id, source_type, service, account_label, workspace_label,
+              permission_scope, last_captured_at, status, created_at, updated_at
+            ) VALUES (
+              ?1, ?2, ?3, ?4, ?5,
+              ?6, ?7, ?8, ?7, ?7
+            )
+            "#,
+            rusqlite::params![
+                "unknown:chatgpt:default:default",
+                "unknown_source",
+                Service::ChatGpt.as_str(),
+                "default",
+                "default",
+                "current_user_visible",
+                now,
+                CAPTURE_STATUS_ACTIVE,
+            ],
+        )?;
+
+        let error = store.list_capture_sources().unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("unknown capture source type: unknown_source"));
+        Ok(())
+    }
+
+    #[test]
+    fn list_capture_sources_rejects_unknown_service() -> Result<()> {
+        let db = TempDb::new("capture-source-invalid-service");
+        let store = ConversationStore::open(&ConnectionOptions { path: db.path() })?;
+        let now = Utc.with_ymd_and_hms(2026, 5, 15, 0, 0, 0).unwrap();
+        store.connection.execute(
+            r#"
+            INSERT INTO capture_sources (
+              id, source_type, service, account_label, workspace_label,
+              permission_scope, last_captured_at, status, created_at, updated_at
+            ) VALUES (
+              ?1, ?2, ?3, ?4, ?5,
+              ?6, ?7, ?8, ?7, ?7
+            )
+            "#,
+            rusqlite::params![
+                "web_session_capture:unknown:default:default",
+                CaptureSourceType::WebSessionCapture.as_str(),
+                "unknown_service",
+                "default",
+                "default",
+                "current_user_visible",
+                now,
+                CAPTURE_STATUS_ACTIVE,
+            ],
+        )?;
+
+        let error = store.list_capture_sources().unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("unknown capture source service: unknown_service"));
         Ok(())
     }
 

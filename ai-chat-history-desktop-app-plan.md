@@ -1154,6 +1154,7 @@ Enterprise/Business / アプリ同期調査結果（2026-05-17）:
 - [x] Native Messaging hostのstdio受信口をデスクトップバイナリに追加し、拡張payloadを直接 `web_session_capture` として取り込めるようにする。
 - [x] Chrome用Native Messaging host manifest登録をCLI/デスクトップUIから実行できるようにする。
 - [x] デスクトップUIに `ChatGPTを更新`、対象範囲、最大件数、停止、最終取得時刻、失敗件数を表示する。
+- [x] Native Messaging hostの登録状態を読み戻し、host pathや拡張ID許可のずれをUIで確認できるようにする。
 - [x] 取り込み状態を `capture_sources` に保存し、次回以降は差分更新を基本にする。
 - [x] generation stream、送信、削除、共有、設定変更など副作用のあるendpointを明示的に除外するテストを追加する。
 
@@ -1169,6 +1170,7 @@ Enterprise/Business / アプリ同期調査結果（2026-05-17）:
 - 拡張側はNative Messaging送信を試し、失敗時だけJSONダウンロードへフォールバックする構造に変更済み。
 - デスクトップバイナリは `--native-messaging-host` 起動時、またはChromeが渡す `chrome-extension://.../` origin引数付き起動時に、Chrome Native Messagingのlength-prefixed JSONをstdin/stdoutで処理し、`import_web_session_capture` payloadをローカルSQLiteへ直接取り込む。
 - Chrome拡張には固定public keyを入れ、unpacked extension IDを `bkhaamaobenpdacdahbpgeoogkdpeilc` に安定化した。Chrome用host manifestは、CLIの `--install-chrome-native-messaging-host` またはデスクトップUIの `Native登録` から登録できる。現時点ではChrome向けのみで、Edge/Brave/ArcやWindows registry登録は後続対応。
+- デスクトップUIはChrome Native Messaging host manifestを読み戻し、未登録、古いhost path、拡張ID未許可などを `確認` ボタンと起動時metadata更新で表示する。
 - デスクトップUIの `ChatGPTを更新` は、Native host登録を確認したうえでChatGPT Webを開く。現時点の実取り込み開始は拡張ボタン押下で行い、UIは対象範囲、最大件数、停止、最終取得時刻、失敗件数を表示する。最近N件の自動巡回と停止制御は後続実装。
 - Network解析の分類器では、generation streamに加えて送信、削除、共有、設定変更などの副作用endpointを `side_effect` / `do_not_call_directly` として分類し、履歴一覧・会話本文候補から除外するテストを追加済み。
 

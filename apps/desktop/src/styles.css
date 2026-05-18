@@ -205,6 +205,22 @@ select {
   min-width: 220px;
 }
 
+.native-host-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #4f5663;
+  font-size: 12px;
+}
+
+.native-host-status[data-state="ready"] {
+  color: #1d6f42;
+}
+
+.native-host-status[data-state="stale"],
+.native-host-status[data-state="missing"] {
+  color: #9f3218;
+}
+
 .native-host-row button:disabled,
 .native-host-row input:disabled {
   opacity: 0.55;

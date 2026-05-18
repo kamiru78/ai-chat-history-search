@@ -114,6 +114,18 @@ struct NativeHostInstallResponse {
 }
 
 #[derive(Debug, Serialize)]
+struct NativeHostStatusResponse {
+    manifest_path: String,
+    expected_host_path: String,
+    expected_allowed_origin: String,
+    manifest_exists: bool,
+    installed: bool,
+    host_path: Option<String>,
+    allowed_origins: Vec<String>,
+    issues: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 struct NativeHostManifest {
     name: String,
     description: String,
@@ -436,6 +448,16 @@ fn install_chrome_native_messaging_host(
     install_chrome_native_messaging_host_for_current_exe(&extension_id)
 }
 
+#[tauri::command]
+fn get_chrome_native_messaging_host_status(
+    extension_id: String,
+) -> Result<NativeHostStatusResponse, String> {
+    let host_path = std::env::current_exe()
+        .map_err(|error| format!("failed to get current executable path: {error}"))?;
+    let manifest_dir = chrome_native_messaging_host_dir()?;
+    chrome_native_messaging_host_status_at(&extension_id, &host_path, &manifest_dir)
+}
+
 fn validate_retention_days(days: i64) -> Result<i64, String> {
     if days < 1 {
         Err("retention days must be greater than zero".to_owned())
@@ -500,6 +522,98 @@ fn install_chrome_native_messaging_host_at(
         manifest_path: manifest_path.display().to_string(),
         host_path: host_path.display().to_string(),
         allowed_origin,
+    })
+}
+
+fn chrome_native_messaging_host_status_at(
+    extension_id: &str,
+    expected_host_path: &Path,
+    manifest_dir: &Path,
+) -> Result<NativeHostStatusResponse, String> {
+    let extension_id = validate_chrome_extension_id(extension_id)?;
+    if !expected_host_path.is_absolute() {
+        return Err(format!(
+            "native messaging host path must be absolute: {}",
+            expected_host_path.display()
+        ));
+    }
+
+    let manifest_path = manifest_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+    let manifest_path_string = manifest_path.display().to_string();
+    let expected_host_path_string = expected_host_path.display().to_string();
+    let expected_allowed_origin = format!("chrome-extension://{extension_id}/");
+
+    if !manifest_path.exists() {
+        return Ok(NativeHostStatusResponse {
+            manifest_path: manifest_path_string,
+            expected_host_path: expected_host_path_string,
+            expected_allowed_origin,
+            manifest_exists: false,
+            installed: false,
+            host_path: None,
+            allowed_origins: Vec::new(),
+            issues: vec!["manifest_not_found".to_owned()],
+        });
+    }
+
+    let contents = match fs::read_to_string(&manifest_path) {
+        Ok(contents) => contents,
+        Err(error) => {
+            return Ok(NativeHostStatusResponse {
+                manifest_path: manifest_path_string,
+                expected_host_path: expected_host_path_string,
+                expected_allowed_origin,
+                manifest_exists: true,
+                installed: false,
+                host_path: None,
+                allowed_origins: Vec::new(),
+                issues: vec![format!("manifest_read_failed:{error}")],
+            });
+        }
+    };
+    let manifest: NativeHostManifest = match serde_json::from_str(&contents) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            return Ok(NativeHostStatusResponse {
+                manifest_path: manifest_path_string,
+                expected_host_path: expected_host_path_string,
+                expected_allowed_origin,
+                manifest_exists: true,
+                installed: false,
+                host_path: None,
+                allowed_origins: Vec::new(),
+                issues: vec![format!("manifest_json_invalid:{error}")],
+            });
+        }
+    };
+
+    let mut issues = Vec::new();
+    if manifest.name != NATIVE_HOST_NAME {
+        issues.push("name_mismatch".to_owned());
+    }
+    if manifest.host_type != "stdio" {
+        issues.push("type_mismatch".to_owned());
+    }
+    if manifest.path != expected_host_path_string {
+        issues.push("host_path_mismatch".to_owned());
+    }
+    if !manifest
+        .allowed_origins
+        .iter()
+        .any(|origin| origin == &expected_allowed_origin)
+    {
+        issues.push("allowed_origin_missing".to_owned());
+    }
+
+    Ok(NativeHostStatusResponse {
+        manifest_path: manifest_path_string,
+        expected_host_path: expected_host_path_string,
+        expected_allowed_origin,
+        manifest_exists: true,
+        installed: issues.is_empty(),
+        host_path: Some(manifest.path),
+        allowed_origins: manifest.allowed_origins,
+        issues,
     })
 }
 
@@ -820,6 +934,7 @@ fn main() {
             preview_web_session_capture,
             analyze_browser_trace_network,
             install_chrome_native_messaging_host,
+            get_chrome_native_messaging_host_status,
             delete_official_import_bodies,
             open_conversation_url
         ])
@@ -1140,6 +1255,92 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some(response.allowed_origin.as_str())
         );
+
+        let _ = fs::remove_dir_all(&manifest_dir);
+    }
+
+    #[test]
+    fn native_messaging_host_status_reports_missing_manifest() {
+        let manifest_dir = temp_directory_path("native-manifest-missing");
+        let host_path = manifest_dir.join("ai-chat-history-desktop");
+
+        fs::create_dir_all(&manifest_dir).unwrap();
+
+        let status = chrome_native_messaging_host_status_at(
+            DEFAULT_CHROME_EXTENSION_ID,
+            &host_path,
+            &manifest_dir,
+        )
+        .unwrap();
+
+        assert!(!status.manifest_exists);
+        assert!(!status.installed);
+        assert_eq!(status.host_path, None);
+        assert_eq!(status.issues, vec!["manifest_not_found"]);
+
+        let _ = fs::remove_dir_all(&manifest_dir);
+    }
+
+    #[test]
+    fn native_messaging_host_status_verifies_installed_manifest() {
+        let manifest_dir = temp_directory_path("native-manifest-status");
+        let host_path = manifest_dir.join("ai-chat-history-desktop");
+
+        fs::create_dir_all(&manifest_dir).unwrap();
+        fs::write(&host_path, b"host").unwrap();
+        let install_response = install_chrome_native_messaging_host_at(
+            DEFAULT_CHROME_EXTENSION_ID,
+            &host_path,
+            &manifest_dir,
+        )
+        .unwrap();
+
+        let status = chrome_native_messaging_host_status_at(
+            DEFAULT_CHROME_EXTENSION_ID,
+            &host_path,
+            &manifest_dir,
+        )
+        .unwrap();
+
+        assert!(status.manifest_exists);
+        assert!(status.installed);
+        assert_eq!(status.host_path, Some(install_response.host_path));
+        assert_eq!(
+            status.allowed_origins,
+            vec![install_response.allowed_origin]
+        );
+        assert!(status.issues.is_empty());
+
+        let _ = fs::remove_dir_all(&manifest_dir);
+    }
+
+    #[test]
+    fn native_messaging_host_status_detects_stale_host_path() {
+        let manifest_dir = temp_directory_path("native-manifest-stale");
+        let old_host_path = manifest_dir.join("old-ai-chat-history-desktop");
+        let new_host_path = manifest_dir.join("new-ai-chat-history-desktop");
+
+        fs::create_dir_all(&manifest_dir).unwrap();
+        fs::write(&old_host_path, b"old host").unwrap();
+        fs::write(&new_host_path, b"new host").unwrap();
+        install_chrome_native_messaging_host_at(
+            DEFAULT_CHROME_EXTENSION_ID,
+            &old_host_path,
+            &manifest_dir,
+        )
+        .unwrap();
+
+        let status = chrome_native_messaging_host_status_at(
+            DEFAULT_CHROME_EXTENSION_ID,
+            &new_host_path,
+            &manifest_dir,
+        )
+        .unwrap();
+
+        assert!(status.manifest_exists);
+        assert!(!status.installed);
+        assert_eq!(status.host_path, Some(old_host_path.display().to_string()));
+        assert_eq!(status.issues, vec!["host_path_mismatch"]);
 
         let _ = fs::remove_dir_all(&manifest_dir);
     }
