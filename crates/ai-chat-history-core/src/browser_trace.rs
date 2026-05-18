@@ -71,8 +71,21 @@ pub fn import_web_session_capture_file(
     store.import_captured_conversations(&conversations)
 }
 
+pub fn import_web_session_capture_json(
+    store: &mut ConversationStore,
+    contents: &str,
+) -> Result<CaptureImportSummary> {
+    let conversations = parse_web_session_capture_json(contents)?;
+    store.import_captured_conversations(&conversations)
+}
+
 pub fn preview_web_session_capture_file(path: &Path) -> Result<CaptureImportSummary> {
     let conversations = parse_web_session_capture_file(path)?;
+    Ok(summary_for_conversations(&conversations))
+}
+
+pub fn preview_web_session_capture_json(contents: &str) -> Result<CaptureImportSummary> {
+    let conversations = parse_web_session_capture_json(contents)?;
     Ok(summary_for_conversations(&conversations))
 }
 

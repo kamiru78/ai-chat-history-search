@@ -1,12 +1,13 @@
 use ai_chat_history_core::{
     analyze_browser_trace_network_path, default_database_path, import_browser_trace_file,
-    import_official_export_file, import_web_session_capture_file, preview_browser_trace_file,
-    preview_official_export_file, preview_web_session_capture_file, scan_browser_history,
-    BrowserTraceNetworkReport, CaptureImportSummary, ConnectionOptions, ConversationStore,
-    IndexStatus, OfficialImportBodyDeleteResult, OfficialImportSummary, RetentionCleanupResult,
-    ScanOptions, SearchFilters, SearchResult, Service,
+    import_official_export_file, import_web_session_capture_file, import_web_session_capture_json,
+    preview_browser_trace_file, preview_official_export_file, preview_web_session_capture_file,
+    scan_browser_history, BrowserTraceNetworkReport, CaptureImportSummary, ConnectionOptions,
+    ConversationStore, IndexStatus, OfficialImportBodyDeleteResult, OfficialImportSummary,
+    RetentionCleanupResult, ScanOptions, SearchFilters, SearchResult, Service,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -21,6 +22,8 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 const MENU_SHOW: &str = "show";
 const MENU_QUIT: &str = "quit";
+const NATIVE_HOST_IMPORT_WEB_SESSION_CAPTURE: &str = "import_web_session_capture";
+const NATIVE_HOST_MAX_MESSAGE_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 struct ScanResponse {
@@ -98,6 +101,24 @@ struct WebSessionCaptureImportResponse {
 struct WebSessionCapturePreviewResponse {
     #[serde(flatten)]
     summary: CaptureImportSummary,
+}
+
+#[derive(Debug, Deserialize)]
+struct NativeHostRequest {
+    #[serde(rename = "type")]
+    request_type: String,
+    payload: Option<Value>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct NativeHostResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    database_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<CaptureImportSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -401,6 +422,122 @@ fn open_store() -> Result<ConversationStore, String> {
     .map_err(|error| error.to_string())
 }
 
+fn run_native_messaging_host() -> Result<(), String> {
+    let database_path = default_database_path();
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    run_native_messaging_host_io(stdin.lock(), stdout.lock(), &database_path)
+}
+
+fn run_native_messaging_host_io<R, W>(
+    mut reader: R,
+    mut writer: W,
+    database_path: &Path,
+) -> Result<(), String>
+where
+    R: io::Read,
+    W: io::Write,
+{
+    while let Some(message) = read_native_message(&mut reader)? {
+        let response = handle_native_host_message_json(&message, database_path);
+        write_native_message(&mut writer, &response)?;
+        writer
+            .flush()
+            .map_err(|error| format!("failed to flush native host response: {error}"))?;
+    }
+
+    Ok(())
+}
+
+fn handle_native_host_message_json(input: &str, database_path: &Path) -> NativeHostResponse {
+    match handle_native_host_message_json_inner(input, database_path) {
+        Ok(response) => response,
+        Err(error) => NativeHostResponse {
+            ok: false,
+            database_path: None,
+            summary: None,
+            error: Some(error),
+        },
+    }
+}
+
+fn handle_native_host_message_json_inner(
+    input: &str,
+    database_path: &Path,
+) -> Result<NativeHostResponse, String> {
+    let request: NativeHostRequest = serde_json::from_str(input)
+        .map_err(|error| format!("invalid native host JSON: {error}"))?;
+
+    if request.request_type != NATIVE_HOST_IMPORT_WEB_SESSION_CAPTURE {
+        return Err(format!(
+            "unsupported native host message type: {}",
+            request.request_type
+        ));
+    }
+
+    let payload = request
+        .payload
+        .ok_or_else(|| "native host message is missing payload".to_owned())?;
+    let contents = serde_json::to_string(&payload)
+        .map_err(|error| format!("failed to encode capture payload: {error}"))?;
+    let mut store = ConversationStore::open(&ConnectionOptions {
+        path: database_path.to_path_buf(),
+    })
+    .map_err(|error| error.to_string())?;
+    let summary = import_web_session_capture_json(&mut store, &contents)
+        .map_err(|error| error.to_string())?;
+
+    Ok(NativeHostResponse {
+        ok: true,
+        database_path: Some(database_path.display().to_string()),
+        summary: Some(summary),
+        error: None,
+    })
+}
+
+fn read_native_message<R: io::Read>(reader: &mut R) -> Result<Option<String>, String> {
+    let mut length_bytes = [0_u8; 4];
+    match reader.read_exact(&mut length_bytes) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "failed to read native host message length: {error}"
+            ))
+        }
+    }
+
+    let length = u32::from_le_bytes(length_bytes) as usize;
+    if length > NATIVE_HOST_MAX_MESSAGE_BYTES {
+        return Err(format!("native host message is too large: {length} bytes"));
+    }
+
+    let mut buffer = vec![0_u8; length];
+    reader
+        .read_exact(&mut buffer)
+        .map_err(|error| format!("failed to read native host message body: {error}"))?;
+    String::from_utf8(buffer)
+        .map(Some)
+        .map_err(|error| format!("native host message is not UTF-8: {error}"))
+}
+
+fn write_native_message<W: io::Write, T: Serialize>(
+    writer: &mut W,
+    message: &T,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec(message)
+        .map_err(|error| format!("failed to encode native host response: {error}"))?;
+    let length = u32::try_from(bytes.len())
+        .map_err(|_| format!("native host response is too large: {} bytes", bytes.len()))?;
+    writer
+        .write_all(&length.to_le_bytes())
+        .map_err(|error| format!("failed to write native host response length: {error}"))?;
+    writer
+        .write_all(&bytes)
+        .map_err(|error| format!("failed to write native host response body: {error}"))?;
+    Ok(())
+}
+
 fn expand_user_path(path: &str) -> Result<PathBuf, String> {
     if path.is_empty() {
         return Err("export file path is empty".to_owned());
@@ -521,6 +658,14 @@ fn run_open_command<const N: usize>(program: &str, args: [&str; N]) -> Result<()
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--native-messaging-host") {
+        if let Err(error) = run_native_messaging_host() {
+            eprintln!("native messaging host failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     tauri::Builder::default()
         .plugin(global_shortcut_plugin())
         .plugin(tauri_plugin_dialog::init())
@@ -740,5 +885,130 @@ mod tests {
         let _ = fs::remove_file(&base);
         let _ = fs::remove_file(&wal);
         let _ = fs::remove_file(&shm);
+    }
+
+    #[test]
+    fn native_host_imports_web_session_capture_payload() {
+        let db = temp_database_path("native-import");
+        let request = serde_json::json!({
+            "type": "import_web_session_capture",
+            "payload": {
+                "conversations": [
+                    {
+                        "source_type": "web_session_capture",
+                        "service": "chatgpt",
+                        "conversation_id": "native-123",
+                        "title": "Native Messaging Capture",
+                        "url": "https://chatgpt.com/c/native-123",
+                        "canonical_url": "https://chatgpt.com/c/native-123",
+                        "captured_at": "2026-05-18T00:00:00Z",
+                        "capture_status": "complete",
+                        "messages": [
+                            { "role": "user", "index": 0, "text": "native host searchable text" }
+                        ]
+                    }
+                ]
+            }
+        })
+        .to_string();
+
+        let response = handle_native_host_message_json(&request, &db);
+
+        assert!(response.ok);
+        assert_eq!(response.error, None);
+        assert_eq!(
+            response.summary.unwrap(),
+            CaptureImportSummary {
+                conversations_imported: 1,
+                messages_imported: 1,
+                conversations_created: 1,
+                conversations_updated: 0,
+                messages_replaced: 0,
+            }
+        );
+
+        let store = ConversationStore::open(&ConnectionOptions { path: db.clone() }).unwrap();
+        let results = store.search("native host searchable", 10).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "chatgpt:native-123");
+
+        remove_temp_database(&db);
+    }
+
+    #[test]
+    fn native_host_rejects_unknown_message_types() {
+        let db = temp_database_path("native-reject");
+        let response = handle_native_host_message_json(
+            r#"{ "type": "delete_everything", "payload": {} }"#,
+            &db,
+        );
+
+        assert!(!response.ok);
+        assert!(response
+            .error
+            .unwrap()
+            .contains("unsupported native host message type"));
+
+        remove_temp_database(&db);
+    }
+
+    #[test]
+    fn native_host_io_uses_length_prefixed_json() {
+        let db = temp_database_path("native-io");
+        let request = serde_json::json!({
+            "type": "import_web_session_capture",
+            "payload": {
+                "conversations": [
+                    {
+                        "service": "chatgpt",
+                        "conversation_id": "native-io",
+                        "title": "Native IO Capture",
+                        "url": "https://chatgpt.com/c/native-io",
+                        "messages": [
+                            { "role": "assistant", "index": 0, "text": "native io text" }
+                        ]
+                    }
+                ]
+            }
+        })
+        .to_string();
+        let mut input = Vec::new();
+        input.extend_from_slice(&(request.len() as u32).to_le_bytes());
+        input.extend_from_slice(request.as_bytes());
+        let mut output = Vec::new();
+
+        run_native_messaging_host_io(io::Cursor::new(input), &mut output, &db).unwrap();
+
+        let length = u32::from_le_bytes(output[0..4].try_into().unwrap()) as usize;
+        let response: serde_json::Value = serde_json::from_slice(&output[4..4 + length]).unwrap();
+        assert_eq!(
+            response.get("ok").and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            response
+                .pointer("/summary/messages_imported")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+
+        remove_temp_database(&db);
+    }
+
+    fn temp_database_path(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "ai-chat-history-{label}-{}-{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn remove_temp_database(path: &Path) {
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(sqlite_sidecar_path(path, "-wal"));
+        let _ = fs::remove_file(sqlite_sidecar_path(path, "-shm"));
     }
 }

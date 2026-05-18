@@ -10,8 +10,8 @@ pub mod web_session_capture;
 
 pub use browser::{scan_browser_history, BrowserProfile, ScanOptions, ScanSummary};
 pub use browser_trace::{
-    import_browser_trace_file, import_web_session_capture_file, preview_browser_trace_file,
-    preview_web_session_capture_file,
+    import_browser_trace_file, import_web_session_capture_file, import_web_session_capture_json,
+    preview_browser_trace_file, preview_web_session_capture_file, preview_web_session_capture_json,
 };
 pub use browser_trace_network::{
     analyze_browser_trace_network_path, BrowserTraceNetworkCandidate,

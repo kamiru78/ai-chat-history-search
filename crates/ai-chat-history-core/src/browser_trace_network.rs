@@ -826,9 +826,15 @@ fn observation_notes(
     if generation_stream.is_some()
         || candidates
             .iter()
-            .any(|candidate| candidate.integration_policy == "do_not_call_directly")
+            .any(|candidate| candidate.likelihood == "stream")
     {
         notes.push("generation_or_streaming_endpoint_present".to_owned());
+    }
+    if candidates
+        .iter()
+        .any(|candidate| candidate.likelihood == "side_effect")
+    {
+        notes.push("side_effect_endpoint_present".to_owned());
     }
     if auth_indicators.is_empty() {
         notes.push("auth_not_observed".to_owned());
@@ -1065,6 +1071,14 @@ fn integration_policy(
     let mut reasons = Vec::new();
     let path = path.to_ascii_lowercase();
 
+    if likelihood == "side_effect" {
+        reasons.push("side_effect_endpoint".to_owned());
+        if direct_call_risk != "unknown_no_auth_seen" {
+            reasons.push(direct_call_risk.to_owned());
+        }
+        return ("do_not_call_directly".to_owned(), reasons);
+    }
+
     if likelihood == "stream" || api_family == "websocket" || api_family == "streaming_http" {
         reasons.push("generation_or_streaming_endpoint".to_owned());
         if direct_call_risk != "unknown_no_auth_seen" {
@@ -1123,7 +1137,10 @@ fn classify_candidate(candidate: &CandidateAccumulator) -> (String, Vec<String>)
         likelihood = "stream";
     }
     if likelihood != "stream" {
-        if is_known_conversation_detail(candidate, &path) {
+        if is_known_side_effect_endpoint(candidate, &path) {
+            evidence.push("side-effect endpoint".to_owned());
+            likelihood = "side_effect";
+        } else if is_known_conversation_detail(candidate, &path) {
             evidence.push("conversation detail endpoint".to_owned());
             likelihood = "conversation_detail";
         } else if is_known_history_list(candidate, &path) {
@@ -1167,6 +1184,45 @@ fn classify_candidate(candidate: &CandidateAccumulator) -> (String, Vec<String>)
     }
 
     (likelihood.to_owned(), evidence)
+}
+
+fn is_known_side_effect_endpoint(candidate: &CandidateAccumulator, path: &str) -> bool {
+    if matches!(candidate.method.as_str(), "DELETE" | "PATCH" | "PUT") {
+        return true;
+    }
+
+    match candidate.service {
+        Service::ChatGpt => {
+            if candidate.method == "POST"
+                && matches!(
+                    path,
+                    "/backend-api/conversation" | "/backend-api/conversation/init"
+                )
+            {
+                return true;
+            }
+
+            candidate.method != "GET"
+                && [
+                    "/share",
+                    "/settings",
+                    "/delete",
+                    "/archive",
+                    "/gen_title",
+                    "/feedback",
+                    "/user_system_messages",
+                ]
+                .iter()
+                .any(|marker| path.contains(marker))
+        }
+        Service::Claude => {
+            candidate.method != "GET"
+                && ["/completion", "/delete", "/rename", "/settings", "/share"]
+                    .iter()
+                    .any(|marker| path.contains(marker))
+        }
+        Service::Gemini => candidate.method != "GET" && path.contains("streamgenerate"),
+    }
 }
 
 fn is_known_conversation_detail(candidate: &CandidateAccumulator, path: &str) -> bool {
@@ -1247,7 +1303,8 @@ fn likelihood_rank(value: &str) -> u8 {
         "history_list" => 0,
         "conversation_detail" => 1,
         "stream" => 2,
-        _ => 3,
+        "side_effect" => 3,
+        _ => 4,
     }
 }
 
@@ -1456,6 +1513,58 @@ mod tests {
         assert!(report.candidates[0]
             .policy_reasons
             .contains(&"generation_or_streaming_endpoint".to_owned()));
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn excludes_side_effect_endpoints_from_capture_candidates() -> Result<()> {
+        let root = temp_path("side-effect-network-report");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("raw.ndjson"),
+            r#"{"method":"Network.requestWillBeSent","params":{"requestId":"send","type":"Fetch","request":{"method":"POST","url":"https://chatgpt.com/backend-api/conversation","headers":{"Authorization":"Bearer redacted"},"postData":"{\"action\":\"next\"}"}}}"#
+                .to_owned()
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"send","response":{"url":"https://chatgpt.com/backend-api/conversation","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"delete","type":"Fetch","request":{"method":"DELETE","url":"https://chatgpt.com/backend-api/conversation/abc-123","headers":{"Authorization":"Bearer redacted"}}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"delete","response":{"url":"https://chatgpt.com/backend-api/conversation/abc-123","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"share","type":"Fetch","request":{"method":"POST","url":"https://chatgpt.com/backend-api/share/create","headers":{"Authorization":"Bearer redacted"},"postData":"{\"conversation_id\":\"abc-123\"}"}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"share","response":{"url":"https://chatgpt.com/backend-api/share/create","status":200,"mimeType":"application/json"}}}"#
+                + "\n"
+                + r#"{"method":"Network.requestWillBeSent","params":{"requestId":"settings","type":"Fetch","request":{"method":"PATCH","url":"https://chatgpt.com/backend-api/settings/user","headers":{"Authorization":"Bearer redacted"},"postData":"{\"enabled\":true}"}}}"#
+                + "\n"
+                + r#"{"method":"Network.responseReceived","params":{"requestId":"settings","response":{"url":"https://chatgpt.com/backend-api/settings/user","status":200,"mimeType":"application/json"}}}"#,
+        )?;
+
+        let report = analyze_browser_trace_network_path(&root)?;
+
+        assert_eq!(report.candidates.len(), 4);
+        assert!(report
+            .candidates
+            .iter()
+            .all(|candidate| candidate.likelihood == "side_effect"));
+        assert!(report
+            .candidates
+            .iter()
+            .all(|candidate| candidate.integration_policy == "do_not_call_directly"));
+        assert_eq!(
+            report.service_summaries[0].do_not_call_directly_candidates,
+            4
+        );
+        assert!(report.service_observations[0].history_list.is_none());
+        assert!(report.service_observations[0].conversation_detail.is_none());
+        assert!(report.service_observations[0]
+            .notes
+            .contains(&"side_effect_endpoint_present".to_owned()));
+        assert!(report.candidates.iter().all(|candidate| candidate
+            .policy_reasons
+            .contains(&"side_effect_endpoint".to_owned())));
 
         let _ = fs::remove_dir_all(&root);
         Ok(())

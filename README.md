@@ -9,6 +9,7 @@ ChatGPT、Claude、Gemini のブラウザ履歴をローカルで読み取り、
 ```text
 apps/
   desktop/               # Tauri + React の最小検索UI
+browser-extension/       # ChatGPT Web Session Capture用の最小Chrome拡張
 crates/
   ai-chat-history-core/  # 履歴スキャン、URL分類、SQLite/FTS、検索
   ai-chat-history-cli/   # scan/search CLI
@@ -80,6 +81,20 @@ Tauri側のRust commandだけを検証する場合:
 ```sh
 cargo check -p ai-chat-history-desktop
 ```
+
+## Web Session Capture 拡張
+
+ChatGPTで現在開いている会話を、Web Session Capture payloadとして取得する最小Chrome拡張です。
+
+1. Chromeの `chrome://extensions` を開く。
+2. Developer modeを有効にする。
+3. `Load unpacked` で、このリポジトリの `browser-extension/` を選ぶ。
+4. `https://chatgpt.com/c/...` の会話ページを開き、拡張ボタンを押す。
+5. Native Messaging host が未登録の間は、フォールバックとしてダウンロードされた `web-session-capture-*.json` をデスクトップUIの `Web Session` 取り込みから読み込む。
+
+拡張は `https://chatgpt.com/*` と `https://chat.openai.com/*` だけで動作し、ブラウザ履歴権限や `<all_urls>` 権限は使いません。Native Messagingは、今後デスクトップアプリへ直接取り込む導線用です。
+
+デスクトップバイナリは `--native-messaging-host` でChrome Native Messagingのstdio hostとして起動できます。Chromeへのhost manifest登録とextension IDの許可設定は未実装のため、現時点の通常導線はJSONダウンロードのフォールバックです。
 
 ## 検索仕様メモ
 

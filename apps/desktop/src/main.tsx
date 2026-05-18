@@ -1200,6 +1200,7 @@ function networkLikelihoodLabel(value: string) {
     history_list: "履歴一覧候補",
     conversation_detail: "会話本文候補",
     stream: "生成ストリーム候補",
+    side_effect: "副作用endpoint",
     other_api: "API候補",
   };
 
@@ -1233,6 +1234,7 @@ function networkPolicyReasonLabel(value: string) {
     requires_user_web_session: "ユーザーWebセッション必須",
     session_bound_auth: "セッション認証依存",
     session_bound_stream: "セッション認証stream",
+    side_effect_endpoint: "副作用endpoint",
     streaming_endpoint: "stream endpoint",
     web_ui_internal_path: "Web UI内部API",
   };
@@ -1277,6 +1279,7 @@ function networkObservationNoteLabel(value: string) {
     history_list_not_observed: "履歴一覧未観測",
     conversation_detail_not_observed: "本文未観測",
     generation_or_streaming_endpoint_present: "生成系あり",
+    side_effect_endpoint_present: "副作用endpointあり",
     auth_not_observed: "認証未観測",
   };
 
