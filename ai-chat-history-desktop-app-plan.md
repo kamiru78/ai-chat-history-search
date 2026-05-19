@@ -1201,6 +1201,17 @@ Enterprise/Business / アプリ同期調査結果（2026-05-17）:
 - [ ] 初回スキャン前の説明画面を作る。
 - [ ] ユーザーが全データを削除できる導線を作る。
 
+macOSビルド手順:
+
+```sh
+cd apps/desktop
+npm run tauri:build
+```
+
+- `tauri.conf.json` の `bundle.targets` は `["app"]` なので、macOSでは `.app` バンドルを生成する。
+- 生成物は workspace root の `target/release/bundle/macos/AI Chat History Search.app` に出る。
+- notarization / code signing / DMG化は別タスク。現時点のローカル検証用ビルドでは未設定。
+
 ## 9. 受け入れ基準
 
 ## 9.1 MVP
